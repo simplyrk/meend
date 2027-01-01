@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync dependencies
+        run: uv sync --locked --all-groups
+
+      - name: Compile native C++17 DSP core
+        run: uv run python native/build.py --force
+
+      - name: Run pytest suite
+        run: uv run --locked pytest -v
+
+      - name: Check HUD JavaScript syntax
+        run: node --check web/app.js
+
+      - name: Build sdist & wheel package
+        run: uv build

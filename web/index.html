@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meend · 3D Continuous Trackpad Instrument</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c101a'/%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0%25' stop-color='%23ff8559'/%3E%3Cstop offset='52%25' stop-color='%23ffca57'/%3E%3Cstop offset='100%25' stop-color='%2348f0e2'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M12 44 C24 44, 24 20, 36 20 C44 20, 44 30, 52 18' fill='none' stroke='url(%23g)' stroke-width='5.5' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='44' r='4.5' fill='%23ff8559'/%3E%3Ccircle cx='52' cy='18' r='4.5' fill='%2348f0e2'/%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="hud-shell">
+    <!-- LEFT STAGE: 01 FINGERBOARD SURFACE + 02 LIVE ACOUSTICS -->
+    <section class="stage-column">
+      <!-- ILLUSTRATED TUTORIAL DOCK (collapsible, shown when Learn Mode is active) -->
+      <div class="tutorial-dock hidden" id="tutorialDock">
+        <div class="tut-top-row">
+          <div class="tut-left">
+            <span class="tut-badge">♫ GUIDED</span>
+            <select id="tutLessonSelect" class="mini-select tut-select" aria-label="Select tutorial lesson"></select>
+            <div class="tut-phrase-nav">
+              <button class="step-btn" id="tutPrevBtn" type="button" title="Previous phrase">◀</button>
+              <span class="tut-phrase-label" id="tutPhraseLabel">1 / 4 · Bhaja Govindam</span>
+              <button class="step-btn" id="tutNextBtn" type="button" title="Next phrase">▶</button>
+            </div>
+          </div>
+          <div class="tut-actions">
+            <button class="btn-chip tut-full-btn" id="tutFullSongBtn" type="button" title="Sit back hands-free and watch Meend perform the entire song">▶ Full Song</button>
+            <button class="btn-chip tut-demo-btn" id="tutDemoBtn" type="button" title="Hear &amp; watch animated ghost finger play the current phrase">▶ Phrase</button>
+            <button class="btn-chip" id="tutRetryBtn" type="button" title="Reset checkmarks for this phrase">↻ Retry</button>
+            <button class="btn-chip" id="tutLoopBtn" type="button" title="Loop current phrase for practice">⟳ Loop</button>
+            <button class="btn-chip" id="tutCloseBtn" type="button" title="Exit tutorial mode">✕ Exit</button>
+          </div>
+        </div>
+        <div class="tut-progress-row hidden" id="tutProgressRow">
+          <div class="tut-progress-track">
+            <div class="tut-progress-fill" id="tutProgressFill"></div>
+          </div>
+          <span class="tut-time-label" id="tutTimeLabel">0:00 / 0:40</span>
+        </div>
+        <div class="tut-ribbon" id="tutRibbon"></div>
+        <div class="tut-bottom-row">
+          <span class="tut-tip" id="tutTip"></span>
+          <span class="tut-feedback" id="tutFeedback">FOLLOW THE GLOWING PATH</span>
+        </div>
+      </div>
+
+      <!-- 01 FINGERBOARD SURFACE -->
+      <div class="panel surface-panel" id="surfacePanel">
+        <div class="panel-overlay-top">
+          <div class="panel-tag">
+            <span class="live-dot" id="tpLiveDot"></span>
+            <span class="tag-num">01</span>
+            <span class="tag-title">MEEND SURFACE</span>
+            <span class="surface-meta" id="tpMetaLabel">Detecting MacBook Trackpad…</span>
+          </div>
+          <div class="panel-metrics">
+            <span class="pill" id="tpRatePill">0 Hz</span>
+            <span class="pill" id="cpuPill">0.0% DSP</span>
+            <span class="pill pill-accent" id="latencyPill">0.0 ms</span>
+          </div>
+        </div>
+
+        <canvas id="surfaceCanvas" class="stage-canvas"></canvas>
+
+        <div class="lock-banner hidden" id="lockBanner">
+          TRACKPAD PERFORMANCE LOCK ACTIVE · CURSOR &amp; GESTURES SUPPRESSED · PRESS <strong>ESC</strong> TO UNLOCK
+        </div>
+
+        <div class="panel-overlay-bottom">
+          <div class="axis-legend" id="axisLegend">
+            <span class="axis-chip"><strong>X</strong> PITCH</span>
+            <span class="axis-chip"><strong class="accent-cyan">Y</strong> <span id="yAxisDesc">Sul Tasto → Sul Ponticello</span></span>
+            <span class="axis-chip"><strong class="accent-gold">Z</strong> <span id="zAxisDesc">Flautando → Rosin Forte</span></span>
+          </div>
+          <div class="status-toast" id="statusToast"></div>
+        </div>
+      </div>
+
+      <!-- 02 LIVE ACOUSTICS: OSCILLOSCOPE + HARMONIC SPECTRUM + VOICE STRIP -->
+      <div class="panel acoustics-panel" id="acousticsPanel">
+        <div class="panel-overlay-top">
+          <div class="panel-tag">
+            <span class="tag-num accent-cyan">02</span>
+            <span class="tag-title">ACOUSTIC TELEMETRY</span>
+            <span class="surface-meta" id="mpeMetaLabel">CoreMIDI MPE · ±48 st</span>
+          </div>
+          <div class="panel-metrics">
+            <span class="pill" id="scopeModePill">OSCILLOSCOPE · 36-BAND FFT</span>
+          </div>
+        </div>
+
+        <canvas id="acousticsCanvas" class="stage-canvas"></canvas>
+
+        <div class="voice-strip" id="voiceStrip">
+          <span class="voice-placeholder">Touch your MacBook trackpad (or drag surface / press A–K) · Press L to Lock cursor</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT STUDIO DECK -->
+    <aside class="control-column">
+      <!-- Brand + Master Counters -->
+      <header class="brand-header">
+        <div class="brand-left">
+          <svg class="brand-mark" viewBox="0 0 40 28" aria-hidden="true">
+            <defs>
+              <linearGradient id="meendGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#ff8559" />
+                <stop offset="52%" stop-color="#ffca57" />
+                <stop offset="100%" stop-color="#48f0e2" />
+              </linearGradient>
+            </defs>
+            <path d="M5 22 C13 22, 13 6, 22 6 C28 6, 28 14, 35 5" fill="none" stroke="url(#meendGrad)" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="5" cy="22" r="2.8" fill="#ff8559" />
+            <circle cx="35" cy="5" r="2.8" fill="#48f0e2" />
+          </svg>
+          <div class="brand-text">
+            <h1>MEEND</h1>
+            <span class="brand-sub">3D TRACKPAD SYNTH</span>
+          </div>
+        </div>
+        <div class="header-counters">
+          <div class="stat-box">
+            <span class="stat-label">VOICES</span>
+            <span class="stat-val accent-cyan" id="voiceCounter">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">RANGE (CTR)</span>
+            <span class="stat-val accent-gold" id="rangeDisplay">C3–C5 · C4</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">ROUND</span>
+            <span class="stat-val" id="roundBadge">INIT</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- Performance Action Bar -->
+      <section class="deck-card perf-bar">
+        <button class="perf-btn lock-btn" id="lockBtn" title="Suppress macOS cursor, clicks, scroll &amp; Mission Control gestures while playing (Shortcut: L, Esc unlocks)">
+          🔒 Lock <kbd>L</kbd>
+        </button>
+        <button class="perf-btn learn-btn" id="learnBtn" title="Open Illustrated Raga &amp; Song Tutorials (Bhaja Govindam, Raga Bihag, Yaman…)">
+          ♫ Learn
+        </button>
+        <button class="perf-btn" id="sustainBtn" title="Hold or toggle Sustain / Sostenuto (Shortcut: Space)">
+          ⏚ Sustain <kbd>␣</kbd>
+        </button>
+        <button class="perf-btn rec-btn" id="recordBtn" title="Record live 48 kHz stereo WAV to auditions/">
+          ● Rec
+        </button>
+        <button class="perf-btn small-btn" id="panicBtn" title="All Notes Off &amp; clear reverb tail">
+          ✕
+        </button>
+        <button class="perf-btn small-btn danger" id="muteBtn" title="Mute audio output">
+          🔊
+        </button>
+      </section>
+
+      <!-- 8 Physical-Modeling & Expressive Instruments -->
+      <section class="deck-card">
+        <div class="card-head">
+          <span class="card-title">PHYSICAL-MODELING INSTRUMENTS</span>
+          <span class="card-meta" id="presetDescMeta">Helmholtz waveguide cello</span>
+        </div>
+        <div class="instrument-grid" id="instrumentGrid"></div>
+      </section>
+
+      <!-- Pitch Rounding & Tuning Deck -->
+      <section class="deck-card">
+        <div class="card-head">
+          <span class="card-title">PITCH ROUNDING · SCALE · OCTAVES</span>
+          <button class="btn-text" id="calZBtn" title="Calibrate whisper-soft to firm pressure for your trackpad">⌖ Calibrate Z</button>
+        </div>
+
+        <div class="control-row">
+          <label class="ctrl-group">
+            <span>ROUNDING MODE</span>
+            <select id="roundingModeSelect" class="studio-select"></select>
+          </label>
+          <label class="ctrl-group">
+            <span>SCALE / TUNING</span>
+            <select id="scaleSelect" class="studio-select"></select>
+          </label>
+        </div>
+
+        <div class="control-row">
+          <label class="ctrl-group small">
+            <span>ROOT</span>
+            <select id="rootSelect" class="studio-select"></select>
+          </label>
+          <div class="ctrl-group oct-group">
+            <span>CENTER OCT (1–7)</span>
+            <div class="oct-stepper">
+              <button class="step-btn" id="octDownBtn" type="button" title="Shift center down 1 octave ([)">−</button>
+              <select id="centerOctSelect" class="studio-select" aria-label="Center Octave">
+                <option value="1">Oct 1</option>
+                <option value="2">Oct 2</option>
+                <option value="3">Oct 3</option>
+                <option value="4">Oct 4</option>
+                <option value="5">Oct 5</option>
+                <option value="6">Oct 6</option>
+                <option value="7">Oct 7</option>
+              </select>
+              <button class="step-btn" id="octUpBtn" type="button" title="Shift center up 1 octave (])">+</button>
+            </div>
+          </div>
+          <div class="ctrl-group zoom-group">
+            <div class="zoom-head">
+              <span>ZOOM / OCTAVES</span>
+              <span class="slider-val" id="zoomVal">2.0 oct (±1)</span>
+            </div>
+            <div class="zoom-row">
+              <input type="range" id="zoomSlider" min="0.5" max="8.0" step="0.5" value="2.0" title="Zoom out to squeeze up to 8 octaves onto the trackpad (- / =)" />
+              <div class="zoom-presets" id="zoomPresets">
+                <button type="button" class="z-chip" data-span="1.0" title="1 octave (macro microtonal)">1</button>
+                <button type="button" class="z-chip" data-span="2.0" title="2 octaves (±1 around center)">2</button>
+                <button type="button" class="z-chip" data-span="4.0" title="4 octaves (±2 around center)">4</button>
+                <button type="button" class="z-chip" data-span="6.0" title="6 octaves (±3 around center)">6</button>
+                <button type="button" class="z-chip" data-span="8.0" title="8 octaves (full piano range)">8</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sliders-row">
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>ROUND RATE</span>
+              <span class="slider-val" id="roundRateVal">68%</span>
+            </div>
+            <input type="range" id="roundRateSlider" min="0" max="100" value="68" />
+          </label>
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>Z PRESSURE GAIN</span>
+              <span class="slider-val" id="zSensVal">105%</span>
+            </div>
+            <input type="range" id="zSensSlider" min="40" max="220" value="105" />
+          </label>
+        </div>
+
+        <div class="toggles-row">
+          <button class="toggle-btn" id="scaleFoldBtn" title="Fold active scale evenly across the trackpad width">⊞ Scale Fold</button>
+          <button class="toggle-btn" id="monoBtn" title="Monophonic singing legato mode with smooth portamento">∿ Mono Legato</button>
+          <button class="toggle-btn" id="splitBtn" title="Split left 35% of trackpad into an octave-down bass companion voice">◧ Split Bass</button>
+          <button class="toggle-btn" id="hapticBtn" title="Cycle Force Touch Taptic Engine micro-frets: Off → Root → Scale">✦ Taptic: Off</button>
+          <button class="toggle-btn" id="droneBtn" title="Toggle 4-string synthesized Tanpura drone tuned to Root / Sa (Shortcut: N)">◎ Tanpura</button>
+          <button class="toggle-btn" id="mpeBtn" title="Stream 15-channel CoreMIDI MPE (±48 st pitch bend, Z aftertouch, Y CC74)">♪ MPE MIDI</button>
+        </div>
+      </section>
+
+      <!-- Studio Expression & FX Deck -->
+      <section class="deck-card">
+        <div class="card-head">
+          <span class="card-title">TIMBRE · ENVELOPE · CONCERT HALL</span>
+          <label class="inline-select">
+            <select id="outputDevSelect" class="mini-select" title="CoreAudio Output Device"></select>
+          </label>
+        </div>
+
+        <div class="sliders-row">
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>BRIGHTNESS</span>
+              <span class="slider-val" id="brightVal">55%</span>
+            </div>
+            <input type="range" id="brightSlider" min="10" max="100" value="55" />
+          </label>
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>HALL REVERB</span>
+              <span class="slider-val" id="reverbVal">34%</span>
+            </div>
+            <input type="range" id="reverbSlider" min="0" max="88" value="34" />
+          </label>
+        </div>
+
+        <div class="sliders-row">
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>ATTACK</span>
+              <span class="slider-val" id="attackVal">8 ms</span>
+            </div>
+            <input type="range" id="attackSlider" min="2" max="180" value="8" />
+          </label>
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>RELEASE TAIL</span>
+              <span class="slider-val" id="releaseVal">420 ms</span>
+            </div>
+            <input type="range" id="releaseSlider" min="40" max="2600" step="20" value="420" />
+          </label>
+        </div>
+
+        <div class="sliders-row">
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>CHORUS WIDTH</span>
+              <span class="slider-val" id="chorusVal">22%</span>
+            </div>
+            <input type="range" id="chorusSlider" min="0" max="70" value="22" />
+          </label>
+          <label class="slider-group">
+            <div class="slider-head">
+              <span>TANPURA VOL</span>
+              <span class="slider-val" id="droneVolVal">24%</span>
+            </div>
+            <input type="range" id="droneVolSlider" min="0" max="80" value="24" />
+          </label>
+        </div>
+
+        <div class="sliders-row">
+          <label class="slider-group" style="grid-column: span 2;">
+            <div class="slider-head">
+              <span>MASTER VOL</span>
+              <span class="slider-val" id="volVal">85%</span>
+            </div>
+            <input type="range" id="volSlider" min="0" max="125" value="85" />
+          </label>
+        </div>
+
+        <div class="footer-hints">
+          <span>[ / ] OCT · - / = ZOOM · N TANPURA · R ROUND · 1–8 PRESETS · SPACE SUSTAIN · L LOCK</span>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <!-- Illustrated Tutorial Chooser Modal -->
+  <div class="modal-backdrop hidden" id="tutModal">
+    <div class="modal-card tut-modal-card">
+      <div class="modal-head">
+        <div>
+          <h2>Illustrated Raga &amp; Song Tutorials</h2>
+          <p class="modal-sub">Pick a song or raga — Meend tunes the scale, draws the continuous glide path on the surface, and plays an animated ghost demo you can follow.</p>
+        </div>
+        <button class="btn-chip" id="tutModalCloseBtn" type="button">✕ Close</button>
+      </div>
+      <div class="tut-card-grid" id="tutCardGrid"></div>
+    </div>
+  </div>
+
+  <!-- Trackpad Pressure Calibration Modal -->
+  <div class="modal-backdrop hidden" id="calModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Calibrate Trackpad Z Pressure</h2>
+        <button class="btn-chip" id="calCancelBtn">✕ Cancel</button>
+      </div>
+      <p class="modal-sub" id="calMessage">
+        Rest one fingertip lightly on your MacBook trackpad, then press firmly.
+      </p>
+      <div class="cal-meter-box">
+        <div class="cal-stage-badge" id="calStageBadge">STEP 1 · WHISPER TOUCH</div>
+        <div class="cal-raw-val">RAW Z: <strong id="calRawZ">0.00</strong></div>
+        <div class="cal-progress-track">
+          <div class="cal-progress-fill" id="calProgressFill"></div>
+        </div>
+        <div class="cal-range-info" id="calRangeInfo">Current floor 0.42 → ceiling 2.55</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-chip active" id="calApplyBtn">Apply Now</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

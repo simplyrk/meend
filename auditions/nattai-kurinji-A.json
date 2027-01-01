@@ -1,0 +1,102 @@
+{
+  "title": "Nattai / Kurinji — Sa = A (Multi-Track Portamento & Pitch Bend)",
+  "root": "A",
+  "octave": 3,
+  "scale": "raga_nattai_kurinji",
+  "rounding_mode": "unrounded",
+  "instrument": "bansuri_flute",
+  "bpm": 64,
+  "tanpura": true,
+  "tanpura_volume": 0.28,
+  "brightness": 0.56,
+  "reverb": 0.46,
+  "reverb_size": 0.86,
+  "chorus": 0.18,
+  "intro_s": 1.3,
+  "outro_s": 2.4,
+  "tracks": [
+    {
+      "name": "Left-Hand Tonic Drone (Sa = A)",
+      "instrument": "celestial_pad",
+      "gain": 0.30,
+      "pan": -0.15,
+      "notes": [
+        { "chord": ["Sa_", "Pa_"], "beats": 14.0, "z": [0.16, 0.30], "y": [0.18, 0.28], "glide": false, "andolan": 0, "sustain": true },
+        { "chord": ["Sa_", "Sa"],  "beats": 14.0, "z": [0.30, 0.26], "y": [0.28, 0.24], "glide": true,  "glide_s": 0.8, "andolan": 0 },
+        { "chord": ["Sa_", "Pa_"], "beats": 16.0, "z": [0.28, 0.14], "y": [0.26, 0.16], "glide": true,  "glide_s": 0.8, "andolan": 0, "sustain": false }
+      ]
+    },
+    {
+      "name": "Nattai / Kurinji Lead (Bansuri -> Bowed Cello)",
+      "gain": 1.0,
+      "pan": 0.06,
+      "sections": [
+        {
+          "instrument": "bansuri_flute",
+          "bpm": 62,
+          "brightness": 0.50,
+          "notes": [
+            { "pitch": "Sa",  "beats": 1.7, "z": [0.22, 0.58], "y": [0.28, 0.44], "glide": false, "andolan": 6,  "andolan_hz": 4.2 },
+            { "pitch": "Ni_", "beats": 0.75,"z": [0.56, 0.46], "y": [0.42, 0.34], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.4 },
+            { "pitch": "Dha_","beats": 0.85,"z": [0.46, 0.42], "y": [0.34, 0.28], "glide": true,  "glide_s": 0.28, "glide_curve": "meend", "andolan": 12, "andolan_hz": 4.3 },
+            { "pitch": "Sa",  "beats": 1.45,"z": [0.44, 0.60], "y": [0.32, 0.48], "glide": true,  "glide_s": 0.32, "glide_curve": "meend", "andolan": 8,  "andolan_hz": 4.4 },
+            { "rest": 0.4 },
+
+            { "pitch": "Sa",  "beats": 0.65,"z": [0.44, 0.56], "y": [0.38, 0.48], "glide": false, "andolan": 4 },
+            { "pitch": "ga",  "beats": 1.15,"z": [0.56, 0.64], "y": [0.50, 0.60], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "bend": [-40, 0, 14, 0], "andolan": 12, "andolan_hz": 4.9 },
+            { "pitch": "Ma",  "beats": 0.8, "z": [0.60, 0.64], "y": [0.56, 0.62], "glide": true,  "glide_s": 0.18, "glide_curve": "smooth", "andolan": 8,  "andolan_hz": 4.7 },
+            { "pitch": "Pa",  "beats": 1.45,"z": [0.64, 0.54], "y": [0.60, 0.50], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "andolan": 12, "andolan_hz": 4.5 },
+            { "rest": 0.35 },
+
+            { "pitch": "Sa",  "beats": 0.45,"z": [0.46, 0.56], "y": [0.44, 0.52], "glide": false, "andolan": 4 },
+            { "pitch": "ga",  "beats": 0.55,"z": [0.56, 0.62], "y": [0.52, 0.58], "glide": true,  "glide_s": 0.15, "glide_curve": "meend", "andolan": 6 },
+            { "pitch": "Ma",  "beats": 0.55,"z": [0.60, 0.64], "y": [0.56, 0.60], "glide": true,  "glide_s": 0.14, "glide_curve": "smooth", "andolan": 6 },
+            { "pitch": "Pa",  "beats": 0.65,"z": [0.62, 0.66], "y": [0.58, 0.64], "glide": true,  "glide_s": 0.16, "glide_curve": "smooth", "andolan": 8 },
+            { "pitch": "Ni",  "beats": 1.15,"z": [0.64, 0.68], "y": [0.60, 0.66], "glide": true,  "glide_s": 0.30, "glide_curve": "meend", "bend": [-32, 0, 16, 0], "andolan": 14, "andolan_hz": 5.0 },
+            { "pitch": "Sa'", "beats": 1.85,"z": [0.66, 0.56], "y": [0.64, 0.52], "glide": true,  "glide_s": 0.26, "glide_curve": "meend", "andolan": 12, "andolan_hz": 4.7 },
+
+            { "pitch": "Ni",  "beats": 0.7, "z": [0.56, 0.54], "y": [0.52, 0.46], "glide": true,  "glide_s": 0.22, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.5 },
+            { "pitch": "Dha", "beats": 0.9, "z": [0.54, 0.52], "y": [0.46, 0.42], "glide": true,  "glide_s": 0.26, "glide_curve": "meend", "bend": [24, 0, -10, 0], "andolan": 12, "andolan_hz": 4.5 },
+            { "pitch": "Pa",  "beats": 0.95,"z": [0.54, 0.50], "y": [0.44, 0.40], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.4 },
+            { "pitch": "Ma",  "beats": 0.7, "z": [0.52, 0.52], "y": [0.42, 0.40], "glide": true,  "glide_s": 0.22, "glide_curve": "smooth", "andolan": 8,  "andolan_hz": 4.4 },
+            { "pitch": "Ga",  "beats": 1.45,"z": [0.54, 0.60], "y": [0.42, 0.48], "glide": true,  "glide_s": 0.34, "glide_curve": "meend", "bend": [32, 0, 20, -8, 12, 0], "andolan": 14, "andolan_hz": 4.6 },
+            { "pitch": "Re",  "beats": 0.85,"z": [0.56, 0.48], "y": [0.42, 0.34], "glide": true,  "glide_s": 0.26, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.4 },
+            { "pitch": "Sa",  "beats": 1.9, "z": [0.50, 0.24], "y": [0.36, 0.24], "glide": true,  "glide_s": 0.34, "glide_curve": "meend", "andolan": 8,  "andolan_hz": 4.2 },
+            { "rest": 0.65 }
+          ]
+        },
+        {
+          "instrument": "bowed_cello",
+          "bpm": 68,
+          "brightness": 0.60,
+          "reverb": 0.48,
+          "notes": [
+            { "pitch": "Sa",  "beats": 0.6, "z": [0.46, 0.66], "y": [0.42, 0.54], "glide": false, "andolan": 6 },
+            { "pitch": "ga",  "beats": 0.9, "z": [0.66, 0.76], "y": [0.56, 0.68], "glide": true,  "glide_s": 0.22, "glide_curve": "meend", "bend": [-35, 0, 14, 0], "andolan": 14, "andolan_hz": 5.0 },
+            { "pitch": "Ma",  "beats": 0.6, "z": [0.72, 0.78], "y": [0.64, 0.72], "glide": true,  "glide_s": 0.14, "glide_curve": "smooth", "andolan": 8 },
+            { "pitch": "Pa",  "beats": 0.75,"z": [0.76, 0.82], "y": [0.68, 0.76], "glide": true,  "glide_s": 0.16, "glide_curve": "smooth", "andolan": 10 },
+            { "pitch": "Ni",  "beats": 0.95,"z": [0.80, 0.88], "y": [0.74, 0.84], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "bend": [-28, 0, 15, 0], "andolan": 16, "andolan_hz": 5.1 },
+            { "pitch": "Sa'", "beats": 1.1, "z": [0.86, 0.90], "y": [0.82, 0.86], "glide": true,  "glide_s": 0.22, "glide_curve": "meend", "andolan": 14, "andolan_hz": 5.0 },
+            { "pitch": "ga'", "beats": 1.25,"z": [0.86, 0.78], "y": [0.84, 0.72], "glide": true,  "glide_s": 0.28, "glide_curve": "meend", "bend": [-30, 0, 18, 0], "andolan": 18, "andolan_hz": 5.1 },
+            { "pitch": "Sa'", "beats": 1.3, "z": [0.78, 0.68], "y": [0.72, 0.60], "glide": true,  "glide_s": 0.30, "glide_curve": "meend", "andolan": 14, "andolan_hz": 4.8 },
+
+            { "pitch": "Ni",  "beats": 0.65,"z": [0.68, 0.64], "y": [0.60, 0.54], "glide": true,  "glide_s": 0.18, "glide_curve": "meend", "andolan": 12, "andolan_hz": 4.6 },
+            { "pitch": "Dha", "beats": 0.8, "z": [0.64, 0.60], "y": [0.54, 0.48], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "bend": [22, 0, -8, 0], "andolan": 14, "andolan_hz": 4.6 },
+            { "pitch": "Pa",  "beats": 0.85,"z": [0.62, 0.58], "y": [0.50, 0.46], "glide": true,  "glide_s": 0.20, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.5 },
+            { "pitch": "Ma",  "beats": 0.65,"z": [0.58, 0.58], "y": [0.46, 0.44], "glide": true,  "glide_s": 0.18, "glide_curve": "smooth", "andolan": 10, "andolan_hz": 4.5 },
+            { "pitch": "Ga",  "beats": 1.45,"z": [0.60, 0.68], "y": [0.48, 0.56], "glide": true,  "glide_s": 0.32, "glide_curve": "meend", "bend": [36, 0, 22, -10, 14, 0], "andolan": 18, "andolan_hz": 4.7 },
+            { "pitch": "Re",  "beats": 0.85,"z": [0.64, 0.54], "y": [0.48, 0.38], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "andolan": 14, "andolan_hz": 4.4 },
+            { "pitch": "Sa",  "beats": 1.0, "z": [0.54, 0.58], "y": [0.38, 0.42], "glide": true,  "glide_s": 0.26, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.3 },
+
+            { "pitch": "Ni_", "beats": 0.7, "z": [0.54, 0.46], "y": [0.36, 0.30], "glide": true,  "glide_s": 0.22, "glide_curve": "meend", "andolan": 12, "andolan_hz": 4.3 },
+            { "pitch": "Dha_","beats": 0.85,"z": [0.48, 0.44], "y": [0.32, 0.28], "glide": true,  "glide_s": 0.24, "glide_curve": "meend", "andolan": 14, "andolan_hz": 4.2 },
+            { "pitch": "Pa_", "beats": 0.9, "z": [0.44, 0.46], "y": [0.28, 0.32], "glide": true,  "glide_s": 0.26, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.1 },
+            { "pitch": "Dha_","beats": 0.6, "z": [0.46, 0.52], "y": [0.32, 0.38], "glide": true,  "glide_s": 0.18, "glide_curve": "smooth", "andolan": 8 },
+            { "pitch": "Ni_", "beats": 0.65,"z": [0.52, 0.58], "y": [0.38, 0.44], "glide": true,  "glide_s": 0.20, "glide_curve": "smooth", "andolan": 10 },
+            { "pitch": "Sa",  "beats": 2.9, "z": [0.60, 0.18], "y": [0.44, 0.22], "glide": true,  "glide_s": 0.40, "glide_curve": "meend", "andolan": 10, "andolan_hz": 4.1 }
+          ]
+        }
+      ]
+    }
+  ]
+}

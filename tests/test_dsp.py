@@ -109,6 +109,37 @@ def test_bansuri_flute_physical_octave_overblow():
     assert e2_over > e1_over
 
 
+def _breath_under_tone_db(mono: np.ndarray, f0: float, sr: int = 48000) -> float:
+    """How far a steady note's breath (everything that is not a harmonic) sits under its harmonics, in dB."""
+    spec = np.abs(np.fft.rfft(mono * np.hanning(len(mono)))) ** 2
+    freqs = np.fft.rfftfreq(len(mono), 1.0 / sr)
+    near = np.flatnonzero((freqs > f0 * 0.97) & (freqs < f0 * 1.03))
+    i = int(near[np.argmax(spec[near])])
+    # The voice plays a touch sharp with pressure, so read the pitch off the peak before placing the harmonics
+    a, b, c = np.log(spec[i - 1 : i + 2])
+    f_played = freqs[i] + 0.5 * (a - c) / (a - 2.0 * b + c) * freqs[1]
+    k = np.maximum(1.0, np.rint(freqs / f_played))
+    harmonic = np.abs(freqs - k * f_played) <= 8.0
+    heard = freqs >= 60.0
+    return float(10.0 * np.log10(spec[harmonic & heard].sum() / spec[~harmonic & heard].sum()))
+
+
+def test_bansuri_flute_breath_stays_far_under_the_held_note():
+    sr = 48000
+
+    def breath_db(midi: float, y: float) -> float:
+        audio = _render_steady_note("bansuri_flute", midi=midi, y=y, z=0.65, duration_s=1.5, sr=sr)
+        return _breath_under_tone_db(audio[sr // 2 :, 0], midi_to_hz(midi), sr)
+
+    # Mid Y is what a render uses unless told otherwise: a held note there is nearly all tone, in every register
+    for midi in (57.0, 69.0, 81.0):
+        db = breath_db(midi, 0.5)
+        assert db > 30.0, f"breath only {db:.1f} dB under a held flute note @ MIDI {midi}"
+
+    # The top of the Y axis still brings the breath in
+    assert breath_db(69.0, 1.0) < breath_db(69.0, 0.5) - 6.0
+
+
 def test_smooth_glissando_is_click_free_and_polyphonic_chord_never_clips():
     sr = 48000
     cfg = AppConfig(

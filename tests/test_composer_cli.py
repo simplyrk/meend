@@ -340,3 +340,90 @@ def test_tracks_rendered_side_by_side_give_the_same_file_as_one_after_another(tm
     in_turn = tmp_path / "in_turn.wav"
     render_score(score_from_json_dict(score), in_turn)
     assert together.read_bytes() == in_turn.read_bytes()
+
+
+def _cli_render(tmp_path: Path, capsys, source: dict | str, *flags: str) -> tuple[bytes, dict]:
+    """Render a score (or, given its id, a built-in lesson) through `meend render` itself. It runs in
+    this process, because the tests below make some fifty renders between them."""
+    from meend.main import main
+
+    if isinstance(source, dict):
+        score_file = tmp_path / "score.json"
+        score_file.write_text(json.dumps(source))
+        what = ["--score", str(score_file)]
+    else:
+        what = ["--lesson", source]
+    out = tmp_path / "out.wav"
+    capsys.readouterr()
+    main(["render", *what, "-o", str(out), "--json", *flags])
+    return out.read_bytes(), json.loads(capsys.readouterr().out)
+
+
+def test_a_render_flag_replaces_what_a_one_line_score_says(tmp_path, capsys):
+    """A score written as one line of notes states its settings for the whole piece. A flag has to
+    replace them for the notes, the drone and the report alike: the same file, and the same report,
+    as a score that says so itself."""
+    settings = [
+        # the flag, the score's key for it, what the score says, what the flag asks for
+        (["--instrument", "bowed_cello"], "instrument", "bansuri_flute", "bowed_cello"),
+        (["--scale", "raga_darbari"], "scale", "raga_yaman", "raga_darbari"),
+        (["--root", "E"], "root", "D", "E"),
+        (["--octave", "3"], "octave", 4, 3),
+        (["--span", "4"], "octave_span", 8.0, 4.0),
+        (["--a4", "432"], "a4_hz", 440.0, 432.0),
+        (["--bpm", "120"], "bpm", 90.0, 120.0),
+        (["--no-tanpura"], "tanpura", True, False),
+        (["--tanpura-vol", "0.5"], "tanpura_volume", 0.24, 0.5),
+        (["--brightness", "0.9"], "brightness", 0.58, 0.9),
+        (["--z-sensitivity", "1.6"], "z_sensitivity", 1.05, 1.6),
+        (["--attack-ms", "60"], "attack_ms", 8.0, 60.0),
+        (["--release-ms", "1500"], "release_ms", 420.0, 1500.0),
+        (["--reverb", "0.1"], "reverb", 0.44, 0.1),
+        (["--reverb-size", "0.5"], "reverb_size", 0.84, 0.5),
+        (["--chorus", "0.6"], "chorus", 0.2, 0.6),
+        (["--stereo-width", "0.1"], "stereo_width", 0.65, 0.1),
+        (["--rounding-mode", "continuous"], "rounding_mode", "unrounded", "continuous"),
+        (["--mono"], "mono_mode", False, True),
+        (["--scale-fold"], "scale_fold", False, True),
+        (["--sustain-mode", "sostenuto"], "sustain_mode", "sustain", "sostenuto"),
+        (["--split"], "split_enabled", False, True),
+    ]
+    score = {
+        "notes": "SUS_ON Sa:0.5 Re:0.5 | ga:1@z=0.5..0.9 SUS_OFF [Sa Pa]:0.5 -> Dha:0.5 Sa:0.5",
+        "intro_s": 0.3,
+        "outro_s": 0.6,
+        **{key: says for _, key, says, _ in settings},
+    }
+    as_written, _ = _cli_render(tmp_path, capsys, score)
+
+    for flag, key, _, asked in settings:
+        restated, expected = _cli_render(tmp_path, capsys, {**score, key: asked})
+        flagged, report = _cli_render(tmp_path, capsys, score, *flag)
+        assert restated != as_written, flag   # the piece is one that shows this setting
+        assert flagged == restated, flag
+        assert report == expected, flag
+
+    # A drone the score switches off comes back with the flag, for the whole piece.
+    no_drone = {**score, "tanpura": False}
+    assert _cli_render(tmp_path, capsys, no_drone)[0] != as_written
+    assert _cli_render(tmp_path, capsys, no_drone, "--tanpura")[0] == as_written
+
+
+def test_a_section_that_names_its_own_tempo_keeps_it_under_a_flag(tmp_path, capsys):
+    """Flags stand in for the score's settings, not for a section's own."""
+    score = {
+        "bpm": 60, "tanpura": False, "intro_s": 0.3, "outro_s": 0.6,
+        "sections": [{"notes": "Sa Re Ga Ma"}, {"bpm": 120, "notes": "Pa Dha Ni Sa'"}],
+    }
+    # intro, four beats at the score's tempo, four at the section's own, outro
+    assert _cli_render(tmp_path, capsys, score)[1]["duration_s"] == 6.9                  # 0.3 + 4.0 + 2.0 + 0.6
+    assert _cli_render(tmp_path, capsys, score, "--bpm", "240")[1]["duration_s"] == 3.9  # 0.3 + 1.0 + 2.0 + 0.6
+
+
+def test_a_scale_flag_reaches_a_lesson_unless_the_lesson_changes_raga_on_the_way(tmp_path, capsys):
+    as_taught, _ = _cli_render(tmp_path, capsys, "raga_yaman")
+    assert _cli_render(tmp_path, capsys, "raga_yaman", "--scale", "raga_bhairavi")[0] != as_taught
+
+    # Bhaja Govindam moves to another raga for its last phrase, so each of its phrases names its own.
+    ragamalika, _ = _cli_render(tmp_path, capsys, "bhaja_govindam")
+    assert _cli_render(tmp_path, capsys, "bhaja_govindam", "--scale", "raga_bhairavi")[0] == ragamalika

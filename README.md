@@ -141,6 +141,8 @@ cat score.json | uv run meend render --stdin --hires -o raga.wav --json
 uv run meend render --lesson bhaja_govindam --hires -o bhaja-govindam-96k.wav
 ```
 
+A flag replaces what a score or lesson says for the whole piece (`--bpm`, `--root`, `--instrument` and the rest). What a single section, track or lesson phrase says for itself stays; only `--no-tanpura` reaches those too.
+
 ## Sound Check, Tests & Packaging
 
 Render the offline expressive showcase ([auditions/meend-showcase.wav](auditions/meend-showcase.wav)):

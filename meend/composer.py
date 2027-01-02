@@ -604,7 +604,9 @@ def score_from_json_dict(data: dict[str, Any]) -> ScoreSpec:
     elif "sections" in data:
         sections = [_parse_json_section(s) for s in data["sections"]]
     elif "notes" in data:
-        sections = [_parse_json_section(data)]
+        # A score written as one line of notes is one section, and its settings are the score's own
+        # (read below). Held as that section's, they would outrank the command line's flags.
+        sections = [_parse_json_section({"notes": data["notes"]})]
     else:
         raise ValueError("JSON score must contain 'notes', 'sections', or 'tracks'.")
 
@@ -658,6 +660,9 @@ def score_from_lesson(lesson_id: str) -> ScoreSpec:
     lesson = LESSON_BY_ID.get(lesson_id)
     if lesson is None:
         raise KeyError(f"Unknown lesson '{lesson_id}'. Available: {', '.join(LESSON_BY_ID.keys())}")
+    # Only a lesson that changes raga on the way names a scale phrase by phrase. Named on every phrase
+    # of every lesson, it would outrank --scale.
+    changes_raga = any(p.scale_override for p in lesson.phrases)
     sections: list[ScoreSection] = []
     for idx, phrase in enumerate(lesson.phrases):
         evs: list[ScoreEvent] = []
@@ -676,7 +681,8 @@ def score_from_lesson(lesson_id: str) -> ScoreSpec:
             )
         if idx < len(lesson.phrases) - 1:
             evs.append(ScoreEvent(pitches=[], beats=0.65, glide=False))
-        sections.append(ScoreSection(events=evs, scale=phrase.scale_override or lesson.scale))
+        own_scale = (phrase.scale_override or lesson.scale) if changes_raga else None
+        sections.append(ScoreSection(events=evs, scale=own_scale))
 
     return ScoreSpec(
         sections=sections,

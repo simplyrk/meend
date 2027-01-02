@@ -584,15 +584,18 @@ struct VoiceState {
             // Subtle 3rd harmonic woody edge
             jet += 0.09f * z_eff * std::sin(3.0f * kTwoPi * phase) * (1.0f - 0.4f * overblow);
 
-            // Breath turbulence tuned to bore air column + high embouchure chiff
+            // Breath turbulence tuned to bore air column + high embouchure chiff. While a note is held the
+            // breath stays far under the tone (about 36 dB at mid Y, 27 dB at the top of the axis): it is
+            // steady noise, which the ear hears as hiss beside the note rather than as part of it.
             float n = rng.next_bipolar();
+            const float breath = y * y;  // breath comes in towards the top of the Y axis
             if (update_ctrl) {
                 svf[0].set(clampf(f_flute * (1.85f + 1.15f * overblow), 220.0f, 8000.0f), 3.2f, sr);
                 svf[1].set(2800.0f + 2400.0f * y, 1.4f, sr);
                 svf[2].set(clampf(f_flute * (3.2f + 4.5f * bright + 2.0f * y), 600.0f, 11000.0f), 0.75f, sr);
             }
-            float bore_air = svf[0].process_bp(n) * (0.24f + 0.45f * y);
-            float chiff = svf[1].process_bp(n) * (0.045f + 0.14f * y + 0.24f * attack_burst);
+            float bore_air = svf[0].process_bp(n) * (0.035f + 0.20f * breath);
+            float chiff = svf[1].process_bp(n) * (0.007f + 0.05f * breath + 0.24f * attack_burst);
 
             // Gentle bore waveguide for authentic hollow bamboo resonance
             float lp_a = 0.22f;

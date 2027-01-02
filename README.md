@@ -67,7 +67,7 @@ uv run python scripts/render_visual_demo.py bhaja_govindam
 ```
 
 ### 2. Native C++17 Physical-Modeling DSP Engine (`native/meend_dsp.cpp`)
-Compiled natively with `clang++ -O3` and called lock-free (seqlock, zero Python GIL, zero allocations) inside the 64-sample CoreAudio callback (~0.02–0.03 ms per block on Apple Silicon):
+Compiled natively with `clang++ -O3` and called lock-free (seqlock, zero Python GIL, zero allocations) inside the 64-sample CoreAudio callback (~0.02–0.03 ms per block on Apple Silicon). The callback itself is native as well: PortAudio calls it directly, so the Python interpreter is never on the audio thread.
 
 | # | Instrument | Y-Axis (Timbre) | Z-Axis (Pressure) |
 | --- | --- | --- | --- |

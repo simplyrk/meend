@@ -62,6 +62,47 @@ float meend_render(
 // Returns active audible voice count (including voices still in release tail).
 int32_t meend_active_voice_count(MeendEngine* engine);
 
+// ---------------------------------------------------------------------------
+// Audio output: the sound card's callback and what it keeps besides the sound
+// ---------------------------------------------------------------------------
+
+constexpr int MEEND_SCOPE_LEN = 1024;            // mono samples kept for the oscilloscope and spectrum
+constexpr int MEEND_RECORD_RING_FRAMES = 65536;  // stereo frames the recorder holds until they are read
+
+struct MeendOutput;
+
+// An output plays `engine`, which must outlive it.
+MeendOutput* meend_output_create(MeendEngine* engine);
+void meend_output_destroy(MeendOutput* output);
+
+// The callback to give PortAudio (it is a PaStreamCallback) for a stereo float32 stream, with the
+// MeendOutput as its user data. It renders the engine into `out_stereo` and updates the meters, the
+// scope and the recorder. It takes no lock, allocates nothing and never enters Python.
+int meend_output_callback(
+    const void* input,
+    void* out_stereo,
+    unsigned long n_frames,
+    const void* time_info,
+    unsigned long status_flags,
+    void* output
+);
+
+// While muted, the callback writes silence and leaves the engine where it is.
+void meend_output_set_muted(MeendOutput* output, int32_t muted);
+
+// Level of the last block, and the smoothed share of each block's time the callback took (percent).
+float meend_output_rms(MeendOutput* output);
+float meend_output_cpu_pct(MeendOutput* output);
+
+// Copies the last MEEND_SCOPE_LEN mono samples, oldest first.
+void meend_output_read_scope(MeendOutput* output, float* out_mono);
+
+// Recorder. While it is on, each rendered block is also kept in a ring for one reader to collect;
+// turning it on discards what was left unread. Frames that find the ring full are dropped and counted.
+void meend_output_set_recording(MeendOutput* output, int32_t on);
+int32_t meend_output_read_recording(MeendOutput* output, float* out_stereo, int32_t max_frames);
+int64_t meend_output_recording_dropped(MeendOutput* output);
+
 #ifdef __cplusplus
 }
 #endif

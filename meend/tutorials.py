@@ -930,13 +930,20 @@ class TutorialSession:
             lesson_obj, next_idx = advance_to_next_phrase
             self._apply_phrase_settings(lesson_obj, next_idx)
 
-    def get_state(self, config: AppConfig, grid: ScaleGrid) -> dict[str, Any]:
+    def get_state(self, config: AppConfig, grid: ScaleGrid, include_lessons: bool = True) -> dict[str, Any]:
+        """The tutorial's state for the HUD. The lesson list never changes while the app runs, so the
+        60-times-a-second telemetry leaves it out (`include_lessons=False`); the HUD has it from its first load."""
+        state = self._progress_state(config, grid)
+        if include_lessons:
+            state["lessons"] = list_lessons_summary()
+        return state
+
+    def _progress_state(self, config: AppConfig, grid: ScaleGrid) -> dict[str, Any]:
         with self._lock:
             if not self.active or self.lesson is None:
                 return {
                     "active": False,
                     "lesson_id": None,
-                    "lessons": list_lessons_summary(),
                 }
             lesson = self.lesson
             p_idx = self.phrase_index
@@ -978,5 +985,4 @@ class TutorialSession:
                     "y": round(self.demo_y, 4),
                     "z": round(self.demo_z, 4),
                 },
-                "lessons": list_lessons_summary(),
             }

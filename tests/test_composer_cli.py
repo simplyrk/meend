@@ -10,6 +10,7 @@ import sys
 import wave
 from pathlib import Path
 
+from meend import composer
 from meend.composer import (
     ScoreSection,
     ScoreSpec,
@@ -301,3 +302,41 @@ def test_full_ui_parity_multitrack_bend_sustain_custom_scale_and_cli_subcommands
     assert rt.config.a4_hz == 432.0
     assert rt.config.split_enabled is True
     rt.synth.close()
+
+
+def test_tanpura_bed_steady_part_ends_at_the_first_block_inside_the_fade():
+    """The bed renders its steady part in one call. That part must end exactly where the block-by-block
+    walk would first see fewer than `fade` frames remaining."""
+    block = composer.TANPURA_BED_BLOCK
+
+    def walk(n_frames: int, fade: int) -> int:
+        pos = 0
+        while pos < n_frames and n_frames - pos >= fade:
+            pos += min(block, n_frames - pos)
+        return pos
+
+    for fade in (1, block - 1, block, block + 1, 24255, 26400, 52800):
+        for n_frames in (0, 1, fade - 1, fade, fade + 1, fade + block - 1, fade + block, fade + block + 1,
+                         fade + 10 * block, fade + 10 * block + 7, 3 * fade + 5):
+            if n_frames >= 0:
+                assert composer._tanpura_bed_steady_frames(n_frames, fade) == walk(n_frames, fade), (n_frames, fade)
+
+
+def test_tracks_rendered_side_by_side_give_the_same_file_as_one_after_another(tmp_path, monkeypatch):
+    score = {
+        "title": "Three tracks", "root": "D", "octave": 3, "scale": "raga_yaman", "bpm": 120,
+        "tanpura": True, "intro_s": 0.1, "outro_s": 0.3,
+        "tracks": [
+            {"instrument": "celestial_pad", "gain": 0.4, "pan": -0.5, "notes": "[Sa_ Pa_]:1.5@z=0.3"},
+            {"instrument": "bansuri_flute", "gain": 1.0, "pan": 0.2, "delay_s": 0.2, "notes": "Sa:0.5 Ga:0.5 -> Pa:1"},
+            {"instrument": "sarod_harp", "gain": 0.8, "pan": 0.6, "delay_s": 0.4, "notes": "Pa:0.5 Ma:0.5 Ga:0.5"},
+        ],
+    }
+    together = tmp_path / "together.wav"
+    rep = render_score(score_from_json_dict(score), together)
+    assert rep["tracks"] == 3
+
+    monkeypatch.setattr(composer.os, "cpu_count", lambda: 1)   # one worker: tracks render in turn
+    in_turn = tmp_path / "in_turn.wav"
+    render_score(score_from_json_dict(score), in_turn)
+    assert together.read_bytes() == in_turn.read_bytes()

@@ -159,3 +159,118 @@ def test_smooth_glissando_is_click_free_and_polyphonic_chord_never_clips():
     assert float(np.max(np.abs(tail[-512:]))) < 0.003
     assert synth.active_voice_count == 0
     synth.close()
+
+
+def _play_script(call_frames) -> tuple[np.ndarray, int]:
+    """Play a short scripted performance; `call_frames(remaining)` picks the size of each render call."""
+    sr = 48000
+    cfg = AppConfig(preset="bowed_cello", rounding_mode="unrounded", release_ms=60.0, edge_margin_x=0.0, edge_margin_y=0.0)
+    synth = NativeMeendSynth(sr)
+    pe = MeendPitchEngine(cfg)
+    finger = lambda fid, state, x, z: RawTouch(fid, state, x, 0.5, z_raw=z, direct_z=True)  # noqa: E731
+    # (touches, settings to change first, frames to render)
+    script = [
+        ([], {}, 2400),                                                   # nothing has played yet
+        ([finger(1, 3, 0.40, 0.7)], {}, 4800),
+        ([finger(1, 4, 0.45, 0.9), finger(2, 3, 0.60, 0.5)], {}, 4800),
+        ([], {}, 24000),                                                  # release tails ring out...
+        ([], {}, 48000),                                                  # ...into a second of silence
+        ([finger(3, 3, 0.30, 0.8)], {"preset": "bansuri_flute", "drone_enabled": True}, 4800),
+        ([], {"preset": "glass_harmonica"}, 24000),
+    ]
+    out = np.zeros((sum(n for _, _, n in script), 2), dtype=np.float32)
+    pos = 0
+    now = 1.0
+    for touches, changes, frames in script:
+        for key, val in changes.items():
+            setattr(cfg, key, val)
+        now += 0.01
+        synth.push_state(pe.process_frame(touches, now=now), cfg)
+        end = pos + frames
+        while pos < end:
+            n = min(call_frames(end - pos), end - pos)
+            synth.render_into(out[pos : pos + n])
+            pos += n
+    voices_left = synth.active_voice_count
+    synth.close()
+    return out, voices_left
+
+
+def test_audio_does_not_depend_on_how_rendering_is_split_into_calls():
+    """Silent voices are stepped once per call and the composer renders whole control steps in one call:
+    both rely on the samples being the same however a stretch of audio is divided into calls."""
+    sizes = iter([1, 2, 3, 5, 17, 31, 100, 257, 480, 1024] * 2000)
+    reference, voices_ref = _play_script(lambda rem: 64)
+    assert float(np.max(np.abs(reference))) > 0.05
+    for name, call_frames in (
+        ("whole steps", lambda rem: rem),
+        ("odd sizes", lambda rem: next(sizes)),
+        ("single frames", lambda rem: 1),
+    ):
+        audio, voices = _play_script(call_frames)
+        assert np.array_equal(audio.view(np.uint32), reference.view(np.uint32)), f"{name} changed the samples"
+        assert voices == voices_ref
+
+
+def _tanpura_by_its_formula(sa_hz: float, volume: float, sr: int, n_frames: int) -> np.ndarray:
+    """The tanpura drone as its definition reads: 4 strings of 8 harmonics, each string plucked every 5 s,
+    each harmonic decaying as exp(-dec * age), jawari shimmer on harmonics 4 and up. What the drone
+    carries from one sample to the next (phases, ages, clock, gain) is kept in single precision as the
+    engine keeps it, because that rounding is part of the sound: the gain, for one, settles 0.003% short
+    of its target. Everything else is double."""
+    f32, f64 = np.float32, np.float64
+    dt = f32(1.0) / f32(sr)
+    ratios = np.array([0.75, 1.0007, 0.9994, 0.50], dtype=f32)
+    amps = np.array([0.36, 0.28, 0.23, 0.20, 0.16, 0.12, 0.08, 0.05], dtype=f64)
+    dec = np.array([0.38 + h * (0.04 if h < 3 else 0.14) for h in range(8)], dtype=f64)
+    pans_l = np.array([0.64, 0.54, 0.46, 0.37])
+    pans_r = np.array([0.36, 0.46, 0.54, 0.63])
+    fh = (f32(sa_hz) * ratios)[:, None] * np.arange(1, 9, dtype=f32)[None, :]          # float32, (4, 8)
+    phases = np.zeros((4, 8), dtype=f32)
+    ages = np.array([0.0, 1.25, 2.5, 3.75], dtype=f32)
+    clock = f32(0.0)
+    a_gain = f32(1.0) - np.exp(f32(-1.0) / (f32(0.06) * f32(sr)))
+    target = f32(volume)
+    gain = f32(0.0)
+    dc_x = np.zeros(2)
+    dc_y = np.zeros(2)
+    out = np.zeros((n_frames, 2))
+    for n in range(n_frames):
+        gain = f32(gain + a_gain * (target - gain))
+        raw = np.zeros(2)
+        if gain >= f32(1e-4):
+            clock = f32(clock + dt)
+            ages = (ages + dt).astype(f32)
+            ages = np.where(ages >= f32(5.0), (ages - f32(5.0)).astype(f32), ages)
+            stepped = (phases.astype(f64) + fh.astype(f64) * f64(dt)).astype(f32)   # rounded once, then wrapped
+            phases = stepped - np.floor(stepped)
+            age = ages.astype(f64)
+            env = np.minimum(1.0, age / 0.045) * np.minimum(1.0, (5.0 - age) / 0.14)
+            jawari = 0.55 + 0.45 * np.sin(2 * np.pi * (0.28 * f64(clock) + 0.21 * np.arange(4)))
+            shimmer = np.where(np.arange(8)[None, :] >= 3, (0.45 + 0.55 * jawari)[:, None], 1.0)
+            modes = np.sin(2 * np.pi * phases.astype(f64)) * amps[None, :] * np.exp(-dec[None, :] * age[:, None]) * shimmer
+            strings = modes.sum(axis=1) * env
+            raw = np.array([np.dot(strings, pans_l), np.dot(strings, pans_r)]) * f64(gain) * 0.26
+        dc_y = raw - dc_x + 0.9976 * dc_y          # the engine's master DC blocker
+        dc_x = raw
+        out[n] = dc_y * 0.85                       # master volume
+    return out
+
+
+def test_tanpura_drone_matches_its_formula():
+    """The drone carries each harmonic's decay forward by multiplication and evaluates its own sine;
+    the result must still be the waveform the formula describes, through a pluck and beyond."""
+    sr = 16000                                     # low rate keeps the reference loop quick
+    n_frames = int(1.6 * sr)                       # the fourth string is re-plucked after 1.25 s
+    cfg = AppConfig(sample_rate=sr, drone_enabled=True, drone_volume=0.24, reverb_wet=0.0, chorus_wet=0.0, master_volume=0.85)
+    synth = NativeMeendSynth(sr)
+    synth.push_state([], cfg)
+    audio = synth.render(n_frames).astype(np.float64)
+    synth.close()
+
+    expected = _tanpura_by_its_formula(cfg.drone_hz, 0.24, sr, n_frames)
+    assert float(np.max(np.abs(expected))) > 0.03
+    pluck = int(1.25 * sr)
+    assert float(np.max(np.abs(expected[pluck : pluck + 800]))) > 0.01
+    # The two agree to about 3e-8 (single-precision rounding of the sums); a decay 1% too fast is 1.5e-4 out
+    assert float(np.max(np.abs(audio - expected))) < 5e-7

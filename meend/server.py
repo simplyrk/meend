@@ -506,7 +506,7 @@ class MeendRuntime:
             "lock": self.get_lock_status(),
             "sustain": self.pitch_engine.sustain_engaged,
             "calibration": self.calibrator.get_status(),
-            "tutorial": self.tutorial.get_state(self.config, self.pitch_engine.grid),
+            "tutorial": self.tutorial.get_state(self.config, self.pitch_engine.grid, include_lessons=False),
         }
 
 
@@ -655,7 +655,7 @@ def create_app(
                     # 60 fps while voices/audio active, 15 fps when idle to stay feather-light
                     active = (
                         bool(runtime._latest_voices)
-                        or runtime.audio.synth.last_rms > 0.002
+                        or runtime.audio.rms > 0.002
                         or runtime.calibrator.active
                         or runtime.tutorial.active
                     )

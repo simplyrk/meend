@@ -14,7 +14,7 @@ import numpy as np
 import sounddevice as sd
 
 from .config import AUDITIONS_DIR, AppConfig
-from .dsp_bridge import NativeMeendSynth
+from .dsp_bridge import MEEND_SCOPE_LEN, NativeAudioOutput, NativeMeendSynth
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,23 @@ def list_output_devices() -> list[dict]:
     return outputs
 
 
+def _open_native_stream(out: NativeAudioOutput, settings: dict) -> sd._StreamBase:
+    """Open a stream whose callback PortAudio calls in the native library, without entering Python.
+
+    sounddevice's stream classes only take Python callbacks. Their base class takes a C function
+    pointer; it is there for libraries that bring their own callback, such as python-rtmixer.
+    """
+    if not out.alive:
+        raise RuntimeError("the synth is closed")
+    return sd._StreamBase(
+        kind="output",
+        wrap_callback=None,
+        callback=sd._ffi.cast("PaStreamCallback*", out.callback_address),
+        userdata=sd._ffi.cast("void*", out.handle),
+        **settings,
+    )
+
+
 class MeendAudioEngine:
     """Real-time 48 kHz / 64-sample CoreAudio stream backed by C++ NativeMeendSynth."""
 
@@ -49,20 +66,20 @@ class MeendAudioEngine:
         self.config = config
         self.synth = synth
 
-        self._stream: Optional[sd.OutputStream] = None
+        # The sound card's callback is native, and so is what it keeps for the HUD and the recorder
+        self._out = NativeAudioOutput(synth)
+        self.callback_in_python = False  # True if the stream had to be given the Python callback instead
+
+        self._stream: Optional[sd._StreamBase] = None
         self._lock = threading.Lock()
         self.running = False
         self.output_active = False
         self.output_error: Optional[str] = None
         self.output_latency_ms: float = 0.0
-        self.muted = False
-        self.callback_cpu_pct: float = 0.0
+        self._muted = False
 
-        # Lock-free-ish circular oscilloscope buffer (1024 mono samples for waveform + FFT spectrum)
-        self._scope_len = 1024
-        self._scope_buf = np.zeros(self._scope_len, dtype=np.float32)
-        self._scope_pos = 0
-        self._scope_lock = threading.Lock()
+        # The callback keeps the last 1024 mono samples for the waveform and the FFT spectrum
+        self._scope_len = MEEND_SCOPE_LEN
         self._fft_win = np.hanning(self._scope_len).astype(np.float32)
         # Precompute 36 logarithmic frequency bins spanning 55 Hz .. 10 kHz
         freqs = np.fft.rfftfreq(self._scope_len, 1.0 / float(config.sample_rate))
@@ -73,12 +90,33 @@ class MeendAudioEngine:
             hi = max(lo + 1, int(np.searchsorted(freqs, edges[i + 1])))
             self._spec_slices.append((lo, min(hi, len(freqs))))
 
-        # Optional live stereo WAV session recorder
+        # Optional live stereo WAV session recorder: a thread collects what the callback sets aside
         self._rec_lock = threading.Lock()
         self.recording: bool = False
         self._rec_chunks: list[np.ndarray] = []
+        self._rec_thread: Optional[threading.Thread] = None
+        self._rec_stop = threading.Event()
         self._rec_started_t: float = 0.0
         self.last_recording_path: Optional[str] = None
+
+    @property
+    def muted(self) -> bool:
+        return self._muted
+
+    @muted.setter
+    def muted(self, value: bool) -> None:
+        self._muted = bool(value)
+        self._out.set_muted(self._muted)
+
+    @property
+    def rms(self) -> float:
+        """Level of the block the callback rendered last (0 while muted)."""
+        return self._out.rms
+
+    @property
+    def callback_cpu_pct(self) -> float:
+        """Smoothed share of each block's time spent in the native callback."""
+        return self._out.cpu_pct
 
     def start(self) -> bool:
         with self._lock:
@@ -86,15 +124,7 @@ class MeendAudioEngine:
             self.running = True
             self.output_error = None
             try:
-                stream = sd.OutputStream(
-                    device=self.config.output_device,
-                    samplerate=int(self.config.sample_rate),
-                    blocksize=int(self.config.block_size),
-                    channels=2,
-                    dtype="float32",
-                    latency="low",
-                    callback=self._output_callback,
-                )
+                stream = self._open_stream()
                 stream.start()
                 self._stream = stream
                 self.output_active = True
@@ -112,6 +142,23 @@ class MeendAudioEngine:
                 self.output_active = False
                 logger.error("CoreAudio output failed: %s", exc)
                 return False
+
+    def _open_stream(self) -> sd._StreamBase:
+        settings = dict(
+            device=self.config.output_device,
+            samplerate=int(self.config.sample_rate),
+            blocksize=int(self.config.block_size),
+            channels=2,
+            dtype="float32",
+            latency="low",
+        )
+        self.callback_in_python = False
+        try:
+            return _open_native_stream(self._out, settings)
+        except (AttributeError, TypeError) as exc:  # a sounddevice whose base class is not as expected
+            logger.warning("Audio callback will run in Python, which can click under load: %s", exc)
+        self.callback_in_python = True
+        return sd.OutputStream(callback=self._output_callback, **settings)
 
     def restart(self) -> bool:
         return self.start()
@@ -131,44 +178,13 @@ class MeendAudioEngine:
             self._stream = None
         self.output_active = False
 
-    def _output_callback(self, outdata: np.ndarray, frames: int, _time_info, _status) -> None:
-        t0 = time.perf_counter()
-        if self.muted:
-            outdata.fill(0.0)
-            self.synth.last_rms = 0.0
-            self.callback_cpu_pct = 0.0
-            return
-
-        self.synth.render_into(outdata)
-
-        # Record stereo chunk if active
-        if self.recording:
-            with self._rec_lock:
-                if self.recording:
-                    self._rec_chunks.append(outdata.copy())
-
-        # Copy mono mix into circular scope buffer
-        mono = 0.5 * (outdata[:, 0] + outdata[:, 1])
-        n = min(frames, self._scope_len)
-        pos = self._scope_pos
-        end = pos + n
-        if end <= self._scope_len:
-            self._scope_buf[pos:end] = mono[-n:]
-        else:
-            first = self._scope_len - pos
-            self._scope_buf[pos:] = mono[-n : -n + first]
-            self._scope_buf[: n - first] = mono[-n + first :]
-        self._scope_pos = end % self._scope_len
-
-        budget_s = frames / float(self.config.sample_rate)
-        cpu = ((time.perf_counter() - t0) / max(1e-6, budget_s)) * 100.0
-        self.callback_cpu_pct = 0.92 * self.callback_cpu_pct + 0.08 * cpu
+    def _output_callback(self, outdata: np.ndarray, _frames: int, _time_info, _status) -> None:
+        """The native callback entered from Python, for a stream that cannot call it directly."""
+        self._out.process(outdata)
 
     def get_scope_and_spectrum(self, wave_points: int = 128) -> tuple[list[float], list[float]]:
         """Return (downsampled_waveform, 36-band_log_spectrum) for 60fps HUD rendering."""
-        pos = self._scope_pos
-        # Reorder circular buffer chronologically
-        ordered = np.concatenate((self._scope_buf[pos:], self._scope_buf[:pos]))
+        ordered = self._out.read_scope()  # oldest sample first
         # Downsample waveform cleanly
         step = max(1, len(ordered) // wave_points)
         wave_out = [round(float(v), 4) for v in ordered[::step][:wave_points]]
@@ -185,19 +201,49 @@ class MeendAudioEngine:
 
     def start_recording(self) -> dict:
         with self._rec_lock:
+            self._end_take()
             self._rec_chunks.clear()
             self.recording = True
             self._rec_started_t = time.perf_counter()
+            self._out.set_recording(True)
+            self._rec_stop = threading.Event()
+            self._rec_thread = threading.Thread(
+                target=self._collect_recording, args=(self._rec_stop,), name="meend-recorder", daemon=True
+            )
+            self._rec_thread.start()
         return {"recording": True, "duration_s": 0.0}
+
+    def _collect_recording(self, stop: threading.Event) -> None:
+        """Empty the callback's recorder ring (1.4 s at 48 kHz) into the take, 20 times a second."""
+        while not stop.wait(0.05):
+            self._take_recorded()
+
+    def _take_recorded(self) -> None:
+        chunk = self._out.read_recording()
+        if len(chunk):
+            self._rec_chunks.append(chunk)
+
+    def _end_take(self) -> None:
+        """Stop the recorder and bring in what it still holds. Call with _rec_lock held."""
+        self._out.set_recording(False)
+        if self._rec_thread is not None:
+            self._rec_stop.set()
+            self._rec_thread.join()
+            self._rec_thread = None
+        self._take_recorded()
 
     def stop_recording(self, output_dir: Path = AUDITIONS_DIR) -> dict:
         with self._rec_lock:
             was = self.recording
             self.recording = False
+            self._end_take()
             chunks = list(self._rec_chunks)
             self._rec_chunks.clear()
+            dropped = self._out.recording_dropped
         if not was or not chunks:
             return {"recording": False, "saved": False, "path": None, "duration_s": 0.0}
+        if dropped:
+            logger.warning("Recording has gaps: %d frames arrived while its buffer was full", dropped)
 
         audio = np.concatenate(chunks, axis=0)
         duration_s = len(audio) / float(self.config.sample_rate)
@@ -224,7 +270,7 @@ class MeendAudioEngine:
             "block_size": int(self.config.block_size),
             "sample_rate": int(self.config.sample_rate),
             "muted": self.muted,
-            "rms": round(self.synth.last_rms, 4),
+            "rms": round(self.rms, 4),
             "cpu_pct": round(self.callback_cpu_pct, 1),
             "active_voices": self.synth.active_voice_count,
             "recording": self.recording,

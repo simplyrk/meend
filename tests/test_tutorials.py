@@ -153,3 +153,26 @@ def test_tutorial_rest_endpoints_do_not_clobber_saved_calibration(isolated_confi
 
         stopped = client.post("/api/tutorial/stop").json()
         assert stopped["tutorial"]["active"] is False
+
+
+def test_lesson_list_comes_with_the_first_load_and_not_with_every_telemetry_packet():
+    """The HUD builds its lesson pickers once, from /api/state. The list is half of a telemetry packet's
+    bytes if it rides along 60 times a second, so it must not."""
+    app = create_app(start_hardware=False)
+    with TestClient(app) as client:
+        assert len(client.get("/api/state").json()["tutorial"]["lessons"]) == len(TUTORIAL_LESSONS)
+        with client.websocket_connect("/ws") as ws:
+            idle = ws.receive_json()
+            assert idle["type"] == "telemetry"
+            assert idle["tutorial"] == {"active": False, "lesson_id": None}
+
+            started = client.post("/api/tutorial/start", json={"lesson_id": "bhaja_govindam"}).json()
+            assert len(started["tutorial"]["lessons"]) == len(TUTORIAL_LESSONS)  # REST replies still carry it
+            for _ in range(20):
+                live = ws.receive_json()
+                if live["tutorial"]["active"]:
+                    break
+            assert live["tutorial"]["active"] is True
+            assert live["tutorial"]["phrase"]["notes"]  # what the HUD draws from each packet is all there
+            assert "lessons" not in live["tutorial"]
+            client.post("/api/tutorial/stop")

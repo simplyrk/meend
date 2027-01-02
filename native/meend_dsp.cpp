@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -207,6 +208,51 @@ constexpr float kGlassDecays[12] = {
     1.0f, 0.8f, 2.6f, 1.8f, 1.1f, 1.4f
 };
 
+// The preset a voice should be playing: its own override, or the instrument selected globally.
+inline int target_preset_of(const MeendVoiceCmd& cmd, const MeendGlobalParams& gp) {
+    return (cmd.preset_override >= 0 && cmd.preset_override < 8)
+        ? cmd.preset_override
+        : clampf(static_cast<float>(gp.preset), 0.0f, 7.0f);
+}
+
+// Smoothing and envelope coefficients shared by all voices. They depend only on the sample rate and the
+// global parameters, which are fixed for one meend_render call, so they are computed once per call
+// rather than once per voice per sample.
+struct VoiceCoeffs {
+    float a_freq;           // 2.4 ms pitch smoothing: no 100 Hz step artifacts, instant vibrato
+    float a_y;
+    float a_pan;
+    float a_z_attack;       // fast expressive pressure attack...
+    float a_z_release;      // ...and velvety release
+    float a_env_attack;
+    float burst_decay;      // 32 ms decay of the bow/lip attack accent
+    float env_decay;        // release tail of most instruments
+    float env_decay_glass;  // glass/bowl rings for at least 1.8 s
+    float env_decay_sarod;  // sarod string rings for at least 1.1 s
+    bool silence_holds;     // with these values a silent, unplayed voice stays exactly silent
+
+    VoiceCoeffs(const MeendGlobalParams& gp, float sr) {
+        a_freq = one_pole_coeff(0.0024f, sr);
+        a_y = one_pole_coeff(0.011f, sr);
+        a_pan = one_pole_coeff(0.018f, sr);
+        const float attack_s = clampf(gp.attack_ms, 1.5f, 300.0f) * 0.001f;
+        a_z_attack = one_pole_coeff(attack_s, sr);
+        a_z_release = one_pole_coeff(std::max(0.012f, attack_s * 1.4f), sr);
+        a_env_attack = one_pole_coeff(std::min(0.004f, attack_s), sr);
+        burst_decay = std::exp(-1.0f / (0.032f * sr));
+        const float rel_ms = clampf(gp.release_ms, 20.0f, 4500.0f);
+        env_decay = release_decay(rel_ms, sr);
+        env_decay_glass = release_decay(std::max(rel_ms, 1800.0f), sr);
+        env_decay_sarod = release_decay(std::max(rel_ms, 1100.0f), sr);
+        silence_holds = std::isfinite(a_z_release) && std::isfinite(env_decay)
+            && std::isfinite(env_decay_glass) && std::isfinite(env_decay_sarod);
+    }
+
+    static float release_decay(float rel_ms, float sr) {
+        return std::exp(-1.0f / (rel_ms * 0.001f * sr));
+    }
+};
+
 struct VoiceState {
     int32_t last_trigger_seq = 0;
     int32_t preset_active = 0;
@@ -314,17 +360,37 @@ struct VoiceState {
         return y_out;
     }
 
+    // A voice nobody is playing, with nothing left to ring, renders exact zeros. All render_sample does
+    // for it is follow the preset and let the attack accent decay, so step_silent does that for a whole
+    // call at once. The two must stay in step: step_silent(n) leaves the voice exactly as n calls of
+    // render_sample would.
+    inline bool is_silent(const MeendVoiceCmd& cmd) const {
+        return cmd.active == 0 && env == 0.0f && z == 0.0f && prev_z_target == 0.0f;
+    }
+
+    void step_silent(int target_preset, float burst_decay, int n_samples) {
+        preset_active = target_preset;
+        for (int n = 0; n < n_samples; ++n) {
+            const float next = std::max(attack_burst * burst_decay, 0.0f);
+            if (next == attack_burst) break;  // reached 0, or the smallest value the decay cannot shrink
+            attack_burst = next;
+        }
+        env = 0.0f;
+        z = 0.0f;
+        prev_z_target = 0.0f;
+        audible = false;
+    }
+
     // Render 1 sample of this voice into (out_l, out_r)
     void render_sample(
         const MeendVoiceCmd& cmd,
         const MeendGlobalParams& gp,
+        const VoiceCoeffs& kc,
         float sr,
         float& out_l,
         float& out_r
     ) {
-        const int target_preset = (cmd.preset_override >= 0 && cmd.preset_override < 8)
-            ? cmd.preset_override
-            : clampf(static_cast<float>(gp.preset), 0.0f, 7.0f);
+        const int target_preset = target_preset_of(cmd, gp);
 
         if (cmd.finger_id > 0 && cmd.trigger_seq != last_trigger_seq && cmd.active) {
             on_new_touch(cmd, target_preset, sr);
@@ -349,32 +415,27 @@ struct VoiceState {
         const float target_pan = clampf(cmd.pan, -1.0f, 1.0f);
         const float target_z = is_active ? clampf(cmd.z * gp.z_sensitivity, 0.0f, 1.25f) : 0.0f;
 
-        // Smooth frequency (2.4 ms tau -> zero 100Hz step artifacts, instant vibrato)
-        const float a_freq = one_pole_coeff(0.0024f, sr);
+        // Smooth frequency, timbre and pan towards the finger
         if (is_active) {
-            freq += a_freq * (target_freq - freq);
-            y += one_pole_coeff(0.011f, sr) * (target_y - y);
-            pan += one_pole_coeff(0.018f, sr) * (target_pan - pan);
+            freq += kc.a_freq * (target_freq - freq);
+            y += kc.a_y * (target_y - y);
+            pan += kc.a_pan * (target_pan - pan);
         }
 
         // Asymmetric Z smoothing (fast expressive attack, velvety release)
-        const float attack_s = clampf(gp.attack_ms, 1.5f, 300.0f) * 0.001f;
-        const float z_tau = (target_z > z) ? attack_s : std::max(0.012f, attack_s * 1.4f);
-        z += one_pole_coeff(z_tau, sr) * (target_z - z);
+        z += ((target_z > z) ? kc.a_z_attack : kc.a_z_release) * (target_z - z);
 
         // Detect rapid pressure swells for bow/lip transient accent
         float dz = std::max(0.0f, target_z - prev_z_target);
         prev_z_target = target_z;
-        attack_burst = std::max(attack_burst * std::exp(-1.0f / (0.032f * sr)), dz * 2.2f);
+        attack_burst = std::max(attack_burst * kc.burst_decay, dz * 2.2f);
 
-        // Voice envelope / release tail
-        float rel_ms = clampf(gp.release_ms, 20.0f, 4500.0f);
-        if (preset_active == 4) rel_ms = std::max(rel_ms, 1800.0f);  // Glass/bowl rings naturally
-        if (preset_active == 5) rel_ms = std::max(rel_ms, 1100.0f);  // Sarod string rings naturally
+        // Voice envelope / release tail (glass/bowl and sarod string ring naturally)
         if (is_active) {
-            env += one_pole_coeff(std::min(0.004f, attack_s), sr) * (1.0f - env);
+            env += kc.a_env_attack * (1.0f - env);
         } else {
-            env *= std::exp(-1.0f / (rel_ms * 0.001f * sr));
+            env *= (preset_active == 4) ? kc.env_decay_glass
+                : ((preset_active == 5) ? kc.env_decay_sarod : kc.env_decay);
         }
 
         if (env < 0.00025f && z < 0.00025f && !is_active) {
@@ -803,57 +864,174 @@ struct VoiceState {
     }
 };
 
+// sin(x) for the tanpura's oscillators, evaluated in double precision with plain arithmetic so that a
+// loop of them compiles to vector code. For every phase an oscillator can have, the result is the
+// double-precision sine rounded to float. libm's sinf, which this replaces here, is one unit in the
+// last place away from that for 1.3% of them.
+inline float sin_precise(float x) {
+    constexpr double kInvPi = 0.31830988618379067154;
+    constexpr double kPiHi = 3.141592653589793116;    // nearest double to pi
+    constexpr double kPiLo = 1.2246467991473532e-16;  // pi - kPiHi
+    const double t = static_cast<double>(x);
+    const double k = std::nearbyint(t * kInvPi);      // x = k*pi + r with |r| <= pi/2
+    const double r = (t - k * kPiHi) - k * kPiLo;
+    const double r2 = r * r;
+    double p = -8.2206352466243297e-18;                // Taylor series of sin(r)/r - 1 up to r^18
+    p = p * r2 + 2.8114572543455206e-15;
+    p = p * r2 - 7.6471637318198164e-13;
+    p = p * r2 + 1.6059043836821613e-10;
+    p = p * r2 - 2.5052108385441719e-08;
+    p = p * r2 + 2.7557319223985893e-06;
+    p = p * r2 - 1.9841269841269841e-04;
+    p = p * r2 + 8.3333333333333332e-03;
+    p = p * r2 - 1.6666666666666666e-01;
+    const double sin_r = r + r * (r2 * p);
+    const double odd = k - 2.0 * std::floor(0.5 * k);  // 1 when k is odd: sin(x) = -sin(r)
+    return static_cast<float>(sin_r - 2.0 * odd * sin_r);
+}
+
 // 4-String Tanpura / Harmonic Root Drone (Pa - Sa' - Sa' - Sa with jawari shimmer)
+//
+// Four strings of eight harmonics each are 32 oscillators. Their per-sample work is laid out as plain
+// loops over flat arrays of 32 so that it compiles to vector code.
 struct TanpuraDrone {
-    float phases[4][8]{};
-    float ages[4]{0.0f, 1.25f, 2.50f, 3.75f};
+    static constexpr int kStrings = 4;
+    static constexpr int kHarmonics = 8;
+    static constexpr int kModes = kStrings * kHarmonics;  // mode i is harmonic i % 8 of string i / 8
+    static constexpr float kPeriod = 5.0f;                // seconds between plucks of one string
+
+    float phases[kModes]{};
+    float ages[kStrings]{0.0f, 1.25f, 2.50f, 3.75f};
     float global_t = 0.0f;
     float smooth_gain = 0.0f;
 
+    // Each harmonic rings down as exp(-dec * age) after its string is plucked. Rather than call exp for
+    // every harmonic of every sample, the value is carried forward by one multiplication per sample, in
+    // double precision, and restarted from an exact value at every pluck.
+    float dec[kModes]{};
+    float amp[kModes]{};
+    double decay[kModes]{};
+    double decay_ratio[kModes]{};
+    double ratio_step[kStrings]{};  // the age step each string's decay_ratio was computed for
+
+    // What one meend_render call needs from the drone settings, which cannot change during the call.
+    struct Call {
+        float target;       // gain the drone is heading for
+        float a_gain;
+        float dt;
+        float fh[kModes];   // harmonic frequencies, 0 for those above the band limit
+        int n_harm[kStrings];  // harmonics below the band limit: always a string's lowest ones
+
+        Call(bool enabled, float sa_hz, float volume, float sr) {
+            constexpr float kRatios[kStrings] = {0.75f, 1.0007f, 0.9994f, 0.50f};
+            target = enabled ? clampf(volume, 0.0f, 0.8f) : 0.0f;
+            a_gain = one_pole_coeff(0.06f, sr);
+            dt = 1.0f / sr;
+            for (int s = 0; s < kStrings; ++s) {
+                float base_f = sa_hz * kRatios[s];
+                n_harm[s] = 0;
+                for (int h = 0; h < kHarmonics; ++h) {
+                    float f = base_f * static_cast<float>(h + 1);
+                    bool in_band = (n_harm[s] == h) && !(f >= 0.42f * sr);
+                    if (in_band) ++n_harm[s];
+                    fh[s * kHarmonics + h] = in_band ? f : 0.0f;
+                }
+            }
+        }
+    };
+
     void reset() {
+        constexpr float kAmps[kHarmonics] = {0.36f, 0.28f, 0.23f, 0.20f, 0.16f, 0.12f, 0.08f, 0.05f};
         std::memset(phases, 0, sizeof(phases));
         ages[0] = 0.0f; ages[1] = 1.25f; ages[2] = 2.50f; ages[3] = 3.75f;
         global_t = 0.0f;
         smooth_gain = 0.0f;
+        for (int s = 0; s < kStrings; ++s) {
+            for (int h = 0; h < kHarmonics; ++h) {
+                dec[s * kHarmonics + h] = 0.38f + static_cast<float>(h) * (h < 3 ? 0.04f : 0.14f);
+                amp[s * kHarmonics + h] = kAmps[h];
+            }
+            restart_decay(s);
+            ratio_step[s] = 0.0;
+        }
     }
 
-    inline void render_sample(bool enabled, float sa_hz, float volume, float sr, float& out_l, float& out_r) {
-        float target = enabled ? clampf(volume, 0.0f, 0.8f) : 0.0f;
-        smooth_gain += one_pole_coeff(0.06f, sr) * (target - smooth_gain);
+    void restart_decay(int s) {
+        for (int i = s * kHarmonics; i < (s + 1) * kHarmonics; ++i) {
+            decay[i] = std::exp(-static_cast<double>(dec[i]) * static_cast<double>(ages[s]));
+        }
+    }
+
+    // Advance string s by one sample and keep `decay` equal to exp(-dec * age). The age is a float that
+    // grows by a rounded step, so the ratio is tied to the step actually taken; that step only changes
+    // when the age crosses a power of two.
+    inline void advance_string(int s, float dt) {
+        const float prev_age = ages[s];
+        ages[s] += dt;
+        if (ages[s] >= kPeriod) {
+            ages[s] -= kPeriod;
+            restart_decay(s);
+            return;
+        }
+        const double step = static_cast<double>(ages[s]) - static_cast<double>(prev_age);
+        if (step != ratio_step[s]) {
+            ratio_step[s] = step;
+            for (int i = s * kHarmonics; i < (s + 1) * kHarmonics; ++i) {
+                decay_ratio[i] = std::exp(-static_cast<double>(dec[i]) * step);
+            }
+        }
+        for (int i = s * kHarmonics; i < (s + 1) * kHarmonics; ++i) decay[i] *= decay_ratio[i];
+    }
+
+    inline void render_sample(const Call& c, float& out_l, float& out_r) {
+        smooth_gain += c.a_gain * (c.target - smooth_gain);
         if (smooth_gain < 1e-4f) {
             out_l = 0.0f;
             out_r = 0.0f;
             return;
         }
-        constexpr float kRatios[4] = {0.75f, 1.0007f, 0.9994f, 0.50f};
-        constexpr float kAmps[8] = {0.36f, 0.28f, 0.23f, 0.20f, 0.16f, 0.12f, 0.08f, 0.05f};
-        constexpr float kPansL[4] = {0.64f, 0.54f, 0.46f, 0.37f};
-        constexpr float kPansR[4] = {0.36f, 0.46f, 0.54f, 0.63f};
-        constexpr float kPeriod = 5.0f;
+        constexpr float kPansL[kStrings] = {0.64f, 0.54f, 0.46f, 0.37f};
+        constexpr float kPansR[kStrings] = {0.36f, 0.46f, 0.54f, 0.63f};
+
+        const float dt = c.dt;
+        global_t += dt;
+
+        // Per string: age, pluck envelope and jawari shimmer (which colours harmonics 4 and up)
+        float env[kStrings];
+        float age[kModes];
+        float shimmer[kModes];
+        for (int s = 0; s < kStrings; ++s) {
+            advance_string(s, dt);
+            const float a = ages[s];
+            env[s] = std::min(1.0f, a / 0.045f) * std::min(1.0f, (kPeriod - a) / 0.14f);
+            float jawari = 0.55f + 0.45f * sin_precise(kTwoPi * (0.28f * global_t + 0.21f * static_cast<float>(s)));
+            const float shim = 0.45f + 0.55f * jawari;
+            for (int h = 0; h < kHarmonics; ++h) {
+                age[s * kHarmonics + h] = a;
+                shimmer[s * kHarmonics + h] = (h >= 3) ? shim : 1.0f;
+            }
+        }
+
+        // Per oscillator
+        float mode[kModes];
+        for (int i = 0; i < kModes; ++i) {
+            const float ph = wrap_phase(phases[i] + c.fh[i] * dt);
+            phases[i] = ph;
+            // The pluck decay is exp(arg), with arg the float product -dec * age. `decay` follows
+            // exp(-dec * age) for the unrounded product and `slip` is what rounding did to the product,
+            // so decay * (1 + slip) is exp(arg).
+            const float arg = -dec[i] * age[i];
+            const double slip = static_cast<double>(arg) + static_cast<double>(dec[i]) * static_cast<double>(age[i]);
+            const float ring = static_cast<float>(decay[i] + decay[i] * slip);
+            mode[i] = sin_precise(kTwoPi * ph) * amp[i] * ring * shimmer[i];
+        }
 
         float l = 0.0f;
         float r = 0.0f;
-        float dt = 1.0f / sr;
-        global_t += dt;
-
-        for (int s = 0; s < 4; ++s) {
-            ages[s] += dt;
-            if (ages[s] >= kPeriod) ages[s] -= kPeriod;
-            float age = ages[s];
-            float env = std::min(1.0f, age / 0.045f) * std::min(1.0f, (kPeriod - age) / 0.14f);
-            float jawari = 0.55f + 0.45f * std::sin(kTwoPi * (0.28f * global_t + 0.21f * static_cast<float>(s)));
-            float base_f = sa_hz * kRatios[s];
+        for (int s = 0; s < kStrings; ++s) {
             float str = 0.0f;
-            for (int h = 0; h < 8; ++h) {
-                float fh = base_f * static_cast<float>(h + 1);
-                if (fh >= 0.42f * sr) continue;
-                phases[s][h] = wrap_phase(phases[s][h] + fh * dt);
-                float dec = 0.38f + static_cast<float>(h) * (h < 3 ? 0.04f : 0.14f);
-                float mode = std::sin(kTwoPi * phases[s][h]) * kAmps[h] * std::exp(-dec * age);
-                if (h >= 3) mode *= (0.45f + 0.55f * jawari);
-                str += mode;
-            }
-            str *= env;
+            for (int h = 0; h < c.n_harm[s]; ++h) str += mode[s * kHarmonics + h];
+            str *= env[s];
             l += str * kPansL[s];
             r += str * kPansR[s];
         }
@@ -1063,6 +1241,60 @@ struct MeendEngine {
     }
 };
 
+// The sound card calls meend_output_callback on its real-time thread. All that thread does for a block
+// is here (mute, rendering, the meters, the oscilloscope ring, the recorder's buffer), so it never
+// waits for the Python interpreter. Python reads the results from its own threads through the
+// functions further down. Nothing here takes a lock.
+struct MeendOutput {
+    MeendEngine* engine;
+
+    std::atomic<int32_t> muted{0};
+    std::atomic<float> rms{0.0f};
+    std::atomic<float> cpu_pct{0.0f};
+
+    std::atomic<float> scope[MEEND_SCOPE_LEN];
+    std::atomic<int32_t> scope_pos{0};
+
+    // Recorder ring: the audio thread is its only writer, and it has one reader.
+    static constexpr uint64_t kRecFrames = MEEND_RECORD_RING_FRAMES;  // a power of two
+    std::atomic<int32_t> recording{0};
+    std::atomic<uint64_t> rec_written{0};  // frames ever put in; only the audio thread moves it
+    std::atomic<uint64_t> rec_read{0};     // frames ever taken out; only the reader moves it
+    std::atomic<int64_t> rec_dropped{0};
+    float rec[kRecFrames * 2];
+
+    explicit MeendOutput(MeendEngine* e) : engine(e) {
+        for (auto& sample : scope) sample.store(0.0f, std::memory_order_relaxed);
+    }
+
+    void record(const float* stereo, uint64_t frames) {
+        const uint64_t written = rec_written.load(std::memory_order_relaxed);
+        const uint64_t room = kRecFrames - (written - rec_read.load(std::memory_order_acquire));
+        const uint64_t take = std::min(frames, room);
+        for (uint64_t i = 0; i < take; ++i) {
+            const uint64_t slot = (written + i) & (kRecFrames - 1);
+            rec[2 * slot] = stereo[2 * i];
+            rec[2 * slot + 1] = stereo[2 * i + 1];
+        }
+        rec_written.store(written + take, std::memory_order_release);
+        if (take < frames) {
+            rec_dropped.fetch_add(static_cast<int64_t>(frames - take), std::memory_order_relaxed);
+        }
+    }
+
+    // The last min(frames, MEEND_SCOPE_LEN) samples of the block, left and right averaged
+    void show(const float* stereo, uint64_t frames) {
+        const uint64_t n = std::min<uint64_t>(frames, MEEND_SCOPE_LEN);
+        const float* tail = stereo + 2 * (frames - n);
+        int32_t pos = scope_pos.load(std::memory_order_relaxed);
+        for (uint64_t i = 0; i < n; ++i) {
+            scope[pos].store(0.5f * (tail[2 * i] + tail[2 * i + 1]), std::memory_order_relaxed);
+            pos = (pos + 1) % MEEND_SCOPE_LEN;
+        }
+        scope_pos.store(pos, std::memory_order_relaxed);
+    }
+};
+
 extern "C" {
 
 MeendEngine* meend_create(int32_t sample_rate) {
@@ -1116,29 +1348,39 @@ float meend_render(
     const float sr = engine->sr;
     const float target_vol = clampf(gp.master_volume, 0.0f, 1.5f);
     const float vol_a = one_pole_coeff(0.015f, sr);
+    const VoiceCoeffs kc(gp, sr);
+    const TanpuraDrone::Call drone_call(gp.drone_enabled != 0, clampf(gp.drone_hz, 40.0f, 520.0f), gp.drone_volume, sr);
+
+    // Silent voices are stepped once for the whole call; only the others are rendered sample by sample.
+    // The commands cannot change during a call, so a silent voice stays silent until the next one.
+    int live[MEEND_MAX_VOICES];
+    int n_live = 0;
+    for (int v = 0; v < MEEND_MAX_VOICES; ++v) {
+        VoiceState& voice = engine->voices[v];
+        const MeendVoiceCmd& cmd = engine->local.voices[v];
+        if (kc.silence_holds && voice.is_silent(cmd)) {
+            voice.step_silent(target_preset_of(cmd, gp), kc.burst_decay, n_frames);
+        } else {
+            live[n_live++] = v;
+        }
+    }
 
     double energy = 0.0;
     for (int n = 0; n < n_frames; ++n) {
         float mix_l = 0.0f;
         float mix_r = 0.0f;
 
-        for (int v = 0; v < MEEND_MAX_VOICES; ++v) {
+        for (int i = 0; i < n_live; ++i) {
+            const int v = live[i];
             float vl = 0.0f, vr = 0.0f;
-            engine->voices[v].render_sample(engine->local.voices[v], gp, sr, vl, vr);
+            engine->voices[v].render_sample(engine->local.voices[v], gp, kc, sr, vl, vr);
             mix_l += vl;
             mix_r += vr;
         }
 
         // Optional built-in 4-string Tanpura / Root Drone
         float dl = 0.0f, dr = 0.0f;
-        engine->drone.render_sample(
-            gp.drone_enabled != 0,
-            clampf(gp.drone_hz, 40.0f, 520.0f),
-            gp.drone_volume,
-            sr,
-            dl,
-            dr
-        );
+        engine->drone.render_sample(drone_call, dl, dr);
         mix_l += dl;
         mix_r += dr;
 
@@ -1195,6 +1437,94 @@ float meend_render(
 int32_t meend_active_voice_count(MeendEngine* engine) {
     if (!engine) return 0;
     return engine->active_count.load(std::memory_order_relaxed);
+}
+
+MeendOutput* meend_output_create(MeendEngine* engine) {
+    if (!engine) return nullptr;
+    return new MeendOutput(engine);
+}
+
+void meend_output_destroy(MeendOutput* output) {
+    delete output;
+}
+
+int meend_output_callback(
+    const void* /*input*/,
+    void* out_stereo,
+    unsigned long n_frames,
+    const void* /*time_info*/,
+    unsigned long /*status_flags*/,
+    void* output
+) {
+    MeendOutput* o = static_cast<MeendOutput*>(output);
+    float* out = static_cast<float*>(out_stereo);
+    if (!o || !out || n_frames == 0) return 0;  // 0 is paContinue
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint64_t frames = n_frames;
+
+    if (o->muted.load(std::memory_order_relaxed)) {
+        std::memset(out, 0, frames * 2 * sizeof(float));
+        o->rms.store(0.0f, std::memory_order_relaxed);
+        o->cpu_pct.store(0.0f, std::memory_order_relaxed);
+        return 0;
+    }
+
+    o->rms.store(meend_render(o->engine, out, static_cast<int32_t>(frames)), std::memory_order_relaxed);
+    if (o->recording.load(std::memory_order_acquire)) o->record(out, frames);
+    o->show(out, frames);
+
+    const double took_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double budget_s = static_cast<double>(frames) / static_cast<double>(o->engine->sr);
+    const float cpu = static_cast<float>(100.0 * took_s / std::max(1e-6, budget_s));
+    o->cpu_pct.store(0.92f * o->cpu_pct.load(std::memory_order_relaxed) + 0.08f * cpu, std::memory_order_relaxed);
+    return 0;
+}
+
+void meend_output_set_muted(MeendOutput* output, int32_t muted) {
+    if (output) output->muted.store(muted ? 1 : 0, std::memory_order_relaxed);
+}
+
+float meend_output_rms(MeendOutput* output) {
+    return output ? output->rms.load(std::memory_order_relaxed) : 0.0f;
+}
+
+float meend_output_cpu_pct(MeendOutput* output) {
+    return output ? output->cpu_pct.load(std::memory_order_relaxed) : 0.0f;
+}
+
+void meend_output_read_scope(MeendOutput* output, float* out_mono) {
+    if (!output || !out_mono) return;
+    const int32_t pos = output->scope_pos.load(std::memory_order_relaxed);
+    for (int i = 0; i < MEEND_SCOPE_LEN; ++i) {
+        out_mono[i] = output->scope[(pos + i) % MEEND_SCOPE_LEN].load(std::memory_order_relaxed);
+    }
+}
+
+void meend_output_set_recording(MeendOutput* output, int32_t on) {
+    if (!output) return;
+    if (on) {
+        output->rec_read.store(output->rec_written.load(std::memory_order_acquire), std::memory_order_release);
+        output->rec_dropped.store(0, std::memory_order_relaxed);
+    }
+    output->recording.store(on ? 1 : 0, std::memory_order_release);
+}
+
+int32_t meend_output_read_recording(MeendOutput* output, float* out_stereo, int32_t max_frames) {
+    if (!output || !out_stereo || max_frames <= 0) return 0;
+    const uint64_t read = output->rec_read.load(std::memory_order_relaxed);
+    const uint64_t waiting = output->rec_written.load(std::memory_order_acquire) - read;
+    const uint64_t take = std::min<uint64_t>(waiting, static_cast<uint64_t>(max_frames));
+    for (uint64_t i = 0; i < take; ++i) {
+        const uint64_t slot = (read + i) & (MeendOutput::kRecFrames - 1);
+        out_stereo[2 * i] = output->rec[2 * slot];
+        out_stereo[2 * i + 1] = output->rec[2 * slot + 1];
+    }
+    output->rec_read.store(read + take, std::memory_order_release);
+    return static_cast<int32_t>(take);
+}
+
+int64_t meend_output_recording_dropped(MeendOutput* output) {
+    return output ? output->rec_dropped.load(std::memory_order_relaxed) : 0;
 }
 
 }  // extern "C"

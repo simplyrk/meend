@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -786,11 +788,10 @@ def _render_single_track(
     total_notes = 0
 
     def _render_samples(n_samples: int) -> None:
-        rem = n_samples
-        while rem > 0:
-            blk = min(64, rem)
-            chunks.append(synth.render(blk))
-            rem -= blk
+        # The engine's output does not depend on how a stretch is split into calls, so each control
+        # step is a single call.
+        if n_samples > 0:
+            chunks.append(synth.render(n_samples))
 
     def _midi_to_x(midi_val: float) -> float:
         return pe.grid.midi_to_x(midi_val, cfg)
@@ -981,6 +982,56 @@ def _render_single_track(
     return np.concatenate(chunks, axis=0), total_notes
 
 
+TANPURA_BED_BLOCK = 64   # the bed's closing fade steps its level once per block of this many frames
+TANPURA_BED_FADE_S = 0.55
+
+
+def _tanpura_bed_steady_frames(n_frames: int, fade_samps: int) -> int:
+    """Frames of the bed that come before the first block starting inside its closing fade."""
+    if n_frames < fade_samps:
+        return 0
+    return min(n_frames, ((n_frames - fade_samps) // TANPURA_BED_BLOCK + 1) * TANPURA_BED_BLOCK)
+
+
+def _render_tanpura_bed(spec: ScoreSpec, n_frames: int) -> np.ndarray:
+    """Render the centred tanpura bed for a multi-track score: steady, then faded out at the very end."""
+    sr = int(spec.sample_rate)
+    drone_cfg = AppConfig(
+        sample_rate=sr,
+        preset=spec.instrument,
+        root_note=spec.root,
+        center_octave=max(1, min(7, spec.octave)),
+        a4_hz=spec.a4_hz,
+        drone_enabled=True,
+        drone_volume=spec.tanpura_volume,
+        reverb_wet=spec.reverb,
+        reverb_size=spec.reverb_size,
+        chorus_wet=spec.chorus,
+        stereo_width=spec.stereo_width,
+    )
+    bed = np.empty((n_frames, 2), dtype=np.float32)
+    fade_samps = int(TANPURA_BED_FADE_S * sr)
+    drone_synth = NativeMeendSynth(sr)
+    drone_synth.push_state([], drone_cfg)
+
+    # Nothing changes until the first block that starts inside the fade, so everything before it is
+    # one native call.
+    pos = _tanpura_bed_steady_frames(n_frames, fade_samps)
+    if pos > 0:
+        drone_synth.render_into(bed[:pos])
+
+    while pos < n_frames:
+        blk = min(TANPURA_BED_BLOCK, n_frames - pos)
+        rem = n_frames - pos
+        if rem < fade_samps:
+            drone_cfg.drone_volume = spec.tanpura_volume * max(0.0, rem / float(fade_samps))
+        drone_synth.push_state([], drone_cfg)
+        drone_synth.render_into(bed[pos : pos + blk])
+        pos += blk
+    drone_synth.close()
+    return bed
+
+
 def render_score(spec: ScoreSpec, out_path: Path, play: bool = False, output_device: Optional[int] = None) -> dict[str, Any]:
     """Render a single- or multi-track ScoreSpec through Meend's C++17 DSP engine into a studio stereo WAV."""
     if spec.instrument not in INSTRUMENT_BY_KEY:
@@ -1006,10 +1057,11 @@ def render_score(spec: ScoreSpec, out_path: Path, play: bool = False, output_dev
         track_count = len(spec.tracks)
         rendered_tracks: list[tuple[np.ndarray, float, float]] = []
         any_explicit_tanpura = any(tr.tanpura is True for tr in spec.tracks)
-        for tr in spec.tracks:
+
+        def _render_track(tr: ScoreTrack) -> tuple[np.ndarray, int]:
             use_tanp = bool(tr.tanpura is True and spec.tanpura)
             tanp_vol = tr.tanpura_volume if tr.tanpura_volume is not None else spec.tanpura_volume
-            arr, n_notes = _render_single_track(
+            return _render_single_track(
                 spec,
                 tr.sections,
                 track_instrument=tr.instrument,
@@ -1018,6 +1070,16 @@ def render_score(spec: ScoreSpec, out_path: Path, play: bool = False, output_dev
                 track_tanpura_volume=tanp_vol,
                 delay_s=tr.delay_s,
             )
+
+        # Each track has its own engine and pitch engine, and the native render releases the GIL, so
+        # tracks render side by side. They are mixed in score order afterwards, as before.
+        workers = min(len(spec.tracks), os.cpu_count() or 1)
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="meend-track") as pool:
+                track_results = list(pool.map(_render_track, spec.tracks))
+        else:
+            track_results = [_render_track(tr) for tr in spec.tracks]
+        for tr, (arr, n_notes) in zip(spec.tracks, track_results):
             total_notes += n_notes
             rendered_tracks.append((arr, tr.gain, tr.pan))
 
@@ -1034,31 +1096,7 @@ def render_score(spec: ScoreSpec, out_path: Path, play: bool = False, output_dev
 
         # Dedicated centered full-length Tanpura bed so it spans every track and never cuts off early!
         if spec.tanpura and not any_explicit_tanpura:
-            drone_cfg = AppConfig(
-                sample_rate=sr,
-                preset=spec.instrument,
-                root_note=spec.root,
-                center_octave=max(1, min(7, spec.octave)),
-                a4_hz=spec.a4_hz,
-                drone_enabled=True,
-                drone_volume=spec.tanpura_volume,
-                reverb_wet=spec.reverb,
-                reverb_size=spec.reverb_size,
-                chorus_wet=spec.chorus,
-                stereo_width=spec.stereo_width,
-            )
-            drone_synth = NativeMeendSynth(sr)
-            fade_samps = int(0.55 * sr)
-            pos = 0
-            while pos < max_len:
-                blk = min(64, max_len - pos)
-                rem = max_len - pos
-                if rem < fade_samps:
-                    drone_cfg.drone_volume = spec.tanpura_volume * max(0.0, rem / float(fade_samps))
-                drone_synth.push_state([], drone_cfg)
-                mix[pos : pos + blk] += drone_synth.render(blk).astype(np.float64)
-                pos += blk
-            drone_synth.close()
+            mix += _render_tanpura_bed(spec, max_len)
 
         audio = mix.astype(np.float32)
     else:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+import threading
 from pathlib import Path
 from typing import Sequence
 
@@ -16,6 +17,8 @@ from .pitch_engine import VoiceOutput
 logger = logging.getLogger(__name__)
 
 MEEND_MAX_VOICES = 16
+MEEND_SCOPE_LEN = 1024
+MEEND_RECORD_RING_FRAMES = 65536
 
 
 class MeendVoiceCmd(ctypes.Structure):
@@ -51,7 +54,20 @@ class MeendGlobalParams(ctypes.Structure):
     ]
 
 
+_lib: ctypes.CDLL | None = None
+_lib_lock = threading.Lock()
+
+
 def _load_native_library() -> ctypes.CDLL:
+    """Build (if outdated) and load the native library once per process, whichever thread asks first."""
+    global _lib
+    with _lib_lock:
+        if _lib is None:
+            _lib = _open_native_library()
+        return _lib
+
+
+def _open_native_library() -> ctypes.CDLL:
     if str(NATIVE_DIR) not in sys.path:
         sys.path.insert(0, str(NATIVE_DIR))
     import build as native_build  # type: ignore
@@ -85,6 +101,43 @@ def _load_native_library() -> ctypes.CDLL:
 
     lib.meend_active_voice_count.argtypes = [ctypes.c_void_p]
     lib.meend_active_voice_count.restype = ctypes.c_int32
+
+    lib.meend_output_create.argtypes = [ctypes.c_void_p]
+    lib.meend_output_create.restype = ctypes.c_void_p
+
+    lib.meend_output_destroy.argtypes = [ctypes.c_void_p]
+    lib.meend_output_destroy.restype = None
+
+    lib.meend_output_callback.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+    ]
+    lib.meend_output_callback.restype = ctypes.c_int
+
+    lib.meend_output_set_muted.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.meend_output_set_muted.restype = None
+
+    lib.meend_output_rms.argtypes = [ctypes.c_void_p]
+    lib.meend_output_rms.restype = ctypes.c_float
+
+    lib.meend_output_cpu_pct.argtypes = [ctypes.c_void_p]
+    lib.meend_output_cpu_pct.restype = ctypes.c_float
+
+    lib.meend_output_read_scope.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]
+    lib.meend_output_read_scope.restype = None
+
+    lib.meend_output_set_recording.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.meend_output_set_recording.restype = None
+
+    lib.meend_output_read_recording.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int32]
+    lib.meend_output_read_recording.restype = ctypes.c_int32
+
+    lib.meend_output_recording_dropped.argtypes = [ctypes.c_void_p]
+    lib.meend_output_recording_dropped.restype = ctypes.c_int64
     return lib
 
 
@@ -185,3 +238,89 @@ class NativeMeendSynth:
         if not self._handle:
             return 0
         return int(self._lib.meend_active_voice_count(self._handle))
+
+
+class NativeAudioOutput:
+    """The sound card's callback for one synth, with its mute, meters, scope and recorder, all native.
+
+    PortAudio can call `callback_address` with `handle` as user data from its real-time thread without
+    entering Python. `process` runs the same callback from Python, for when that is not possible.
+    The synth must not be closed while a stream is still calling the callback.
+    """
+
+    def __init__(self, synth: NativeMeendSynth) -> None:
+        self._synth = synth
+        self._lib = synth._lib
+        self._handle = self._lib.meend_output_create(synth._handle)
+        if not self._handle:
+            raise RuntimeError("meend_output_create returned NULL")
+        self._float_p = ctypes.POINTER(ctypes.c_float)
+        self._rec_scratch = np.empty((MEEND_RECORD_RING_FRAMES, 2), dtype=np.float32)
+
+    def close(self) -> None:
+        if self._handle:
+            self._lib.meend_output_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    @property
+    def alive(self) -> bool:
+        """False once the output or the synth it plays has been closed."""
+        return bool(self._handle and self._synth._handle)
+
+    @property
+    def handle(self) -> int:
+        return int(self._handle or 0)
+
+    @property
+    def callback_address(self) -> int:
+        return int(ctypes.cast(self._lib.meend_output_callback, ctypes.c_void_p).value or 0)
+
+    def process(self, out_stereo: np.ndarray) -> None:
+        """Run the callback on a contiguous float32 (n_frames, 2) buffer."""
+        if not self.alive:
+            out_stereo.fill(0.0)
+            return
+        ptr = out_stereo.ctypes.data_as(self._float_p)
+        self._lib.meend_output_callback(None, ptr, int(out_stereo.shape[0]), None, 0, self._handle)
+
+    def set_muted(self, muted: bool) -> None:
+        if self._handle:
+            self._lib.meend_output_set_muted(self._handle, 1 if muted else 0)
+
+    @property
+    def rms(self) -> float:
+        return float(self._lib.meend_output_rms(self._handle)) if self._handle else 0.0
+
+    @property
+    def cpu_pct(self) -> float:
+        return float(self._lib.meend_output_cpu_pct(self._handle)) if self._handle else 0.0
+
+    def read_scope(self) -> np.ndarray:
+        """The last MEEND_SCOPE_LEN mono samples, oldest first."""
+        scope = np.zeros(MEEND_SCOPE_LEN, dtype=np.float32)
+        if self._handle:
+            self._lib.meend_output_read_scope(self._handle, scope.ctypes.data_as(self._float_p))
+        return scope
+
+    def set_recording(self, on: bool) -> None:
+        if self._handle:
+            self._lib.meend_output_set_recording(self._handle, 1 if on else 0)
+
+    def read_recording(self) -> np.ndarray:
+        """Take the recorded frames that are waiting, as a new (n, 2) array. One caller at a time."""
+        if not self._handle:
+            return np.zeros((0, 2), dtype=np.float32)
+        ptr = self._rec_scratch.ctypes.data_as(self._float_p)
+        n = int(self._lib.meend_output_read_recording(self._handle, ptr, MEEND_RECORD_RING_FRAMES))
+        return self._rec_scratch[:n].copy()
+
+    @property
+    def recording_dropped(self) -> int:
+        """Frames lost since recording was turned on because nobody read the ring in time."""
+        return int(self._lib.meend_output_recording_dropped(self._handle)) if self._handle else 0
